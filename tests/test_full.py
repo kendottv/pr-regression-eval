@@ -1,8 +1,11 @@
+import hashlib
 import html
 import io
 import json
 import subprocess
-from urllib import request
+import time
+from http.client import RemoteDisconnected
+from urllib import error, request
 
 import pytest
 
@@ -13,6 +16,12 @@ from prre.core.contracts import Label
 from prre.core.metrics import Vram, metrics
 from prre.io import digest, read_json, rows, write_json
 from prre.models import Ollama
+
+
+def github_response(data, link=None):
+    response = io.BytesIO(json.dumps(data).encode())
+    response.headers = {"Link": link} if link else {}
+    return response
 
 
 def history(repo):
@@ -126,7 +135,7 @@ def test_full_commands_without_external_services(tmp_path, monkeypatch):
         "labels": [],
     }
     responses = {
-        "issues?state=all&sort=created&direction=asc&per_page=100&page=1": [item, issue],
+        "issues?state=all&sort=created&direction=asc&per_page=100": [item, issue],
         "pulls/1": dict(
             item,
             merged_at=item["pull_request"]["merged_at"],
@@ -135,8 +144,8 @@ def test_full_commands_without_external_services(tmp_path, monkeypatch):
             deletions=2,
             changed_files=1,
         ),
-        "pulls/1/files?per_page=100&page=1": [{"filename": "file.py", "patch": "+print(1)"}],
-        "issues/7/events?per_page=100&page=1": [
+        "pulls/1/files?per_page=100": [{"filename": "file.py", "patch": "+print(1)"}],
+        "issues/7/events?per_page=100": [
             {
                 "label": {"name": "Regression"},
                 "event": "labeled",
@@ -151,7 +160,7 @@ def test_full_commands_without_external_services(tmp_path, monkeypatch):
         called.append(route)
         if len(called) == 3:
             raise OSError("interruption")
-        return io.BytesIO(json.dumps(responses[route]).encode())
+        return github_response(responses[route])
 
     monkeypatch.setattr(request, "urlopen", api)
     assert main(["fetch"]) == 1
@@ -190,10 +199,95 @@ def test_full_commands_without_external_services(tmp_path, monkeypatch):
     assert len(called) == 5
 
 
-def test_pagination(monkeypatch, tmp_path):
-    api = GitHub(tmp_path)
-    monkeypatch.setattr(api, "get", lambda route: range(100) if route.endswith("page=1") else [100])
-    assert list(api.pages("issues")) == list(range(101))
+@pytest.mark.parametrize("status", [403, 429])
+def test_cursor_resume_after_rate_limit(monkeypatch, tmp_path, status):
+    first = "https://api.github.com/repos/pandas-dev/pandas/issues?state=all&per_page=100"
+    second = "https://api.github.com/repositories/858127/issues?after=A%2BB%3D&per_page=100"
+    third = "https://api.github.com/repositories/858127/issues?after=cursor2&state=all"
+    calls = []
+    monkeypatch.setattr(time, "sleep", lambda _: pytest.fail("Rate limits must stop immediately"))
+
+    def api(req, timeout):
+        calls.append(req.full_url)
+        if req.full_url == first:
+            return github_response([1], f'<{third}>; rel="last", <{second}>; rel="next"')
+        if req.full_url == second:
+            return github_response([2], f'<{third}>; rel="next", <{first}>; rel="prev"')
+        assert req.full_url == third
+        if calls.count(third) == 1:
+            headers = {"X-RateLimit-Reset": "1797848654"}
+            raise error.HTTPError(third, status, "rate limited", headers, None)
+        # A full page with no next link is the final page.
+        return github_response(list(range(3, 103)), f'<{second}>; rel="prev"')
+
+    monkeypatch.setattr(request, "urlopen", api)
+    route = "issues?state=all"
+    with pytest.raises(RuntimeError, match=rf"HTTP {status}.*1797848654.*resume"):
+        list(GitHub(tmp_path).pages(route))
+    assert calls == [first, second, third]
+    assert len(list(tmp_path.iterdir())) == 2
+    assert {read_json(path)["next_url"] for path in tmp_path.iterdir()} == {second, third}
+    assert list(GitHub(tmp_path).pages(route)) == list(range(1, 103))
+    assert list(GitHub(tmp_path).pages(route)) == list(range(1, 103))
+    assert calls == [first, second, third, third]
+    assert not list(tmp_path.glob("*.part"))
+
+
+def test_legacy_page_cache(monkeypatch, tmp_path):
+    key = "issues?per_page=100&page=1"
+    path = tmp_path / (hashlib.sha256(key.encode()).hexdigest() + ".json")
+    calls = []
+
+    def api(req, timeout):
+        calls.append(req.full_url)
+        return github_response(list(range(100)))
+
+    monkeypatch.setattr(request, "urlopen", api)
+    write_json(path, [1])
+    assert list(GitHub(tmp_path).pages("issues")) == [1]
+    assert not calls
+    write_json(path, list(range(100)))
+    assert list(GitHub(tmp_path).pages("issues")) == list(range(100))
+    assert read_json(path)["next_url"] is None
+    assert len(calls) == 1
+
+
+def test_retry_transient_errors(monkeypatch, tmp_path):
+    delays = []
+    failures = [
+        RemoteDisconnected(),
+        error.URLError("temporary"),
+        TimeoutError(),
+        error.HTTPError("url", 502, "gateway", {}, None),
+    ]
+
+    def api(req, timeout):
+        assert not list(tmp_path.iterdir())
+        if failures:
+            raise failures.pop(0)
+        return github_response({"number": 1})
+
+    monkeypatch.setattr(time, "sleep", delays.append)
+    monkeypatch.setattr(request, "urlopen", api)
+    assert GitHub(tmp_path).get("pulls/1") == {"number": 1}
+    assert GitHub(tmp_path).get("pulls/1") == {"number": 1}
+    assert delays == [1, 2, 4, 8]
+
+
+@pytest.mark.parametrize("status, attempts", [(503, 5), (504, 5), (422, 1)])
+def test_retry_limit_preserves_cache(monkeypatch, tmp_path, status, attempts):
+    calls = []
+
+    def api(req, timeout):
+        calls.append(req.full_url)
+        raise error.HTTPError(req.full_url, status, "failed", {}, None)
+
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    monkeypatch.setattr(request, "urlopen", api)
+    with pytest.raises(RuntimeError, match=f"HTTP {status}"):
+        list(GitHub(tmp_path).pages("issues"))
+    assert len(calls) == attempts
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize(

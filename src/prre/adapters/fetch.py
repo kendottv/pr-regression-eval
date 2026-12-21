@@ -3,14 +3,22 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
+import time
 from datetime import datetime, timezone
+from http.client import RemoteDisconnected
 from pathlib import Path
 from urllib import error, request
+from urllib.parse import urljoin
 
 from ..io import digest, read_json, rows, write_json, write_rows
 from .history import classify, git, reference_counts
 from .pandas_github import REPO
+
+API_ROOT = f"https://api.github.com/repos/{REPO}/"
+NEXT_LINK = re.compile(r'<([^>]+)>\s*;\s*rel\s*=\s*"next"', re.IGNORECASE)
+MAX_RETRIES = 4
 
 
 class GitHub:
@@ -18,34 +26,69 @@ class GitHub:
         self.cache = cache
         cache.mkdir(parents=True, exist_ok=True)
 
-    def get(self, route):
-        path = self.cache / (hashlib.sha256(route.encode()).hexdigest() + ".json")
-        if path.exists():
-            return read_json(path)
+    def _cache_path(self, key):
+        return self.cache / (hashlib.sha256(key.encode()).hexdigest() + ".json")
+
+    def _download(self, url):
+        # Only send the token to GitHub, including when following cached links.
+        if not url.startswith("https://api.github.com/"):
+            raise ValueError("Unexpected GitHub API URL")
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "prre-v1"}
         if token := os.getenv("GITHUB_TOKEN"):
             headers["Authorization"] = f"Bearer {token}"
-        req = request.Request(f"https://api.github.com/repos/{REPO}/{route}", headers=headers)
-        try:
-            with request.urlopen(req, timeout=90) as response:
-                data = json.load(response)
-        except error.HTTPError as exc:
-            reset = exc.headers.get("X-RateLimit-Reset", "unknown")
-            raise RuntimeError(
-                f"{route}: HTTP {exc.code}, rate reset (epoch) {reset}. Rerun fetch to resume."
-            ) from exc
+        req = request.Request(url, headers=headers)
+        for attempt in range(MAX_RETRIES + 1):
+            try:
+                with request.urlopen(req, timeout=90) as response:
+                    data = json.load(response)
+                    match = NEXT_LINK.search(response.headers.get("Link", ""))
+                    return data, urljoin(url, match[1]) if match else None
+            except error.HTTPError as exc:
+                exc.close()
+                if exc.code in (403, 429):
+                    reset = exc.headers.get("X-RateLimit-Reset", "unknown")
+                    raise RuntimeError(
+                        f"{url}: HTTP {exc.code}, rate reset (epoch) {reset}. Rerun fetch to resume."
+                    ) from exc
+                if exc.code not in (502, 503, 504) or attempt == MAX_RETRIES:
+                    raise RuntimeError(f"{url}: HTTP {exc.code}. Rerun fetch to resume.") from exc
+            except (RemoteDisconnected, error.URLError, TimeoutError):
+                if attempt == MAX_RETRIES:
+                    raise
+            time.sleep(2**attempt)
+
+    def get(self, route):
+        path = self._cache_path(route)
+        if path.exists():
+            return read_json(path)
+        data, _ = self._download(urljoin(API_ROOT, route))
         write_json(path, data)
         return data
 
     def pages(self, route):
         sep = "&" if "?" in route else "?"
-        page = 1
-        while True:
-            batch = self.get(f"{route}{sep}per_page=100&page={page}")
-            yield from batch
-            if len(batch) < 100:
-                break
-            page += 1
+        first = f"{route}{sep}per_page=100"
+        url = urljoin(API_ROOT, first)
+        # Keep the old first-page cache key. Full legacy lists have no cursor
+        # and must be refreshed once to avoid silently truncating the snapshot.
+        path = self._cache_path(first + "&page=1")
+        seen = set()
+        while url:
+            if url in seen:
+                raise RuntimeError(f"Repeated GitHub pagination link: {url}")
+            seen.add(url)
+            entry = read_json(path) if path.exists() else None
+            if isinstance(entry, list) and len(entry) < 100:
+                yield from entry
+                return
+            if not isinstance(entry, dict):
+                data, next_url = self._download(url)
+                entry = {"body": data, "next_url": next_url}
+                write_json(path, entry)
+            yield from entry["body"]
+            url = entry["next_url"]
+            if url:
+                path = self._cache_path(url)
 
 
 def details(item):
