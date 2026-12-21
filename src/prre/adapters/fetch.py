@@ -111,9 +111,11 @@ def pulls(api, items, cutoff):
         if not pr["merged_at"] or pr["merged_at"] > cutoff:
             continue
         files = list(api.pages(f"pulls/{n}/files"))
-        if len(files) != pr["changed_files"]:
-            raise ValueError(f"Incomplete files for PR {n} ({len(files)}/{pr['changed_files']})")
-        # GitHub returns unified patch hunks for text files, no patch for binary files.
+        unique_files = list(dict.fromkeys(f["filename"] for f in files))
+        expected = min(pr["changed_files"], 3000)  # GitHub caps the PR files endpoint.
+        if len(unique_files) < expected:
+            raise ValueError(f"Incomplete files for PR {n} ({len(unique_files)}/{expected})")
+        # Repeated filenames can carry distinct patch hunks.
         diff = "\n".join(f"+++ {f['filename']}\n{f.get('patch', '')}" for f in files)
         yield dict(
             details(pr),
@@ -122,7 +124,7 @@ def pulls(api, items, cutoff):
             merge_commit_sha=pr["merge_commit_sha"],
             additions=pr["additions"],
             deletions=pr["deletions"],
-            files=[f["filename"] for f in files],
+            files=unique_files,
             diff=diff,
         )
 

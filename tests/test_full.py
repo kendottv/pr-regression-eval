@@ -5,12 +5,13 @@ import json
 import subprocess
 import time
 from http.client import RemoteDisconnected
+from unittest.mock import Mock
 from urllib import error, request
 
 import pytest
 
 from prre.__main__ import main
-from prre.adapters.fetch import GitHub
+from prre.adapters.fetch import GitHub, pulls
 from prre.adapters.history import PIN, classify, comparison, git, reference_counts
 from prre.core.contracts import Label
 from prre.core.metrics import Vram, metrics
@@ -22,6 +23,46 @@ def github_response(data, link=None):
     response = io.BytesIO(json.dumps(data).encode())
     response.headers = {"Link": link} if link else {}
     return response
+
+
+def fetch_pull(files, changed_files):
+    api = Mock(spec=GitHub)
+    api.get.return_value = {
+        "title": "Benchmark update",
+        "body": "",
+        "created_at": "2023-01-01T00:00:00Z",
+        "merged_at": "2023-01-02T00:00:00Z",
+        "merge_commit_sha": "a" * 40,
+        "labels": [],
+        "additions": 1,
+        "deletions": 1,
+        "changed_files": changed_files,
+    }
+    api.pages.return_value = iter(files)
+    item = {"number": 10928, "pull_request": {"merged_at": api.get.return_value["merged_at"]}}
+    return next(pulls(api, [item], "2023-01-03T00:00:00Z"))
+
+
+def test_pull_deduplicates_filenames_but_preserves_all_hunks():
+    name = "asv_bench/benchmarks/pandas_vb_common.py"
+    paths = [name] + [f"file_{i}.py" for i in range(67)]
+    files = [{"filename": path, "patch": f"+line {i}"} for i, path in enumerate(paths)]
+    files.insert(20, {"filename": name, "patch": "-old line"})
+    pr = fetch_pull(files, changed_files=68)
+    assert pr["files"] == paths
+    assert pr["diff"].splitlines()[1::2] == [f["patch"] for f in files]
+
+
+def test_pull_rejects_truncation_even_when_raw_count_matches():
+    files = [{"filename": "a.py"}, {"filename": "b.py"}, {"filename": "a.py"}]
+    with pytest.raises(ValueError, match=r"Incomplete files for PR 10928 \(2/3\)"):
+        fetch_pull(files, changed_files=3)
+
+
+def test_pull_accepts_github_file_cap():
+    paths = [f"file_{i}.py" for i in range(3000)]
+    pr = fetch_pull([{"filename": path} for path in paths], changed_files=3001)
+    assert pr["files"] == paths
 
 
 def history(repo):
