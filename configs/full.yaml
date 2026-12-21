@@ -1,0 +1,16 @@
+data_root: 'D:\pr-regression-eval'
+adapter: pandas_github
+llm:
+  endpoint: http://localhost:11434
+  model: qwen2.5-coder:7b
+embedding:
+  endpoint: http://localhost:11434
+  model: nomic-embed-text:latest
+eval:
+  start: '2023-01-01'
+  end: null
+seed: 42
+retrieval:
+  top_k: 5
+threshold: 0.5
+diff_max_chars: 4000
