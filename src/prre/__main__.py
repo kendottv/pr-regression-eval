@@ -38,6 +38,14 @@ def parser():
             cmd.add_argument("--system", choices=[RAG, BASELINE, "all"], default="all")
     audit = sub.add_parser("check-leakage", help="Audit saved retrievals and citations")
     audit.add_argument("--run", type=Path, required=True)
+    demo = sub.add_parser("demo", help="Serve the local evaluation dashboard and PR tester")
+    demo.add_argument("--host", default="127.0.0.1")
+    demo.add_argument("--port", type=int, default=8000)
+    demo.add_argument("--config", type=Path)
+    demo.add_argument(
+        "--runs-dir", type=Path, help="Search the runs/ subdirectory of this data root"
+    )
+    demo.add_argument("--mode", choices=("ollama", "mock"), default="ollama")
     return cli
 
 
@@ -46,6 +54,13 @@ def execute(args):
         print(f"Leakage check passed for {check_leakage(args.run)} events")
         return
     config = load(args.config)
+    if args.command == "demo":
+        import uvicorn
+        from .demo import create_app
+
+        app = create_app(config, args.runs_dir, args.mode)
+        uvicorn.run(app, host=args.host, port=args.port)
+        return
     root = prepare(config)
     smoke = args.command == "smoke"
     raw, processed = root / "raw", root / "processed"
