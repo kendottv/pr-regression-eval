@@ -52,6 +52,18 @@
             <option value="ollama">本機 Ollama</option>
           </select></label
         >
+        <label>
+          <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h12M3 18h6"/></svg>
+          掃描模式<select id="profile">
+            <option value="fast">加速</option>
+            <option value="full">全量</option>
+          </select>
+        </label>
+        <label class="cache-control">
+          <input type="checkbox" id="no-cache" />
+          <svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14q8 6 16 0V5M4 12q8 6 16 0"/></svg>
+          停用快取
+        </label>
         <button id="start">
           <svg viewBox="0 0 24 24"><path d="M6 3v18l14-9Z" /></svg>開始掃描
         </button>
@@ -90,6 +102,15 @@
           </div>
         </div>
         <progress max="1" value="0"></progress>
+        <div id="live" hidden>
+          <p><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>
+            <span id="metrics"></span>
+          </p>
+          <strong><svg viewBox="0 0 24 24"><path d="M3 5h18M3 12h18M3 19h18"/></svg>
+            掃描中，以下為目前已完成結果
+          </strong>
+          <ol id="partial"></ol>
+        </div>
       </section>
       <article hidden>
         <div class="bar">

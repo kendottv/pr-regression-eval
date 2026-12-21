@@ -335,3 +335,25 @@ pre {
     transition: none !important;
   }
 }
+.cache-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 46px;
+}
+#no-cache {
+  margin: 0;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  accent-color: var(--lime);
+}
+#partial {
+  max-height: 20rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#live strong {
+  border-inline-start: 4px solid var(--lime);
+  padding-inline-start: 8px;
+}

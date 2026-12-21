@@ -315,6 +315,8 @@ $("form").onsubmit = async (event) => {
   $("progress").value = 0;
   try {
     const body = {
+      scan_profile: $("#profile").value,
+      cache: !$("#no-cache").checked,
       target: normalize(),
       source_type: $("#source").value,
       mode: $("#mode").value || undefined,
@@ -334,6 +336,20 @@ $("form").onsubmit = async (event) => {
       const s = await request(url),
         p = s.progress;
       flow(p, s.status);
+      $("#live").hidden = ["completed", "failed", "cancelled"].includes(s.status);
+      const seconds = (ms) => ms == null ? "估算中" : Math.ceil(ms / 1000) + " 秒";
+      $("#metrics").textContent = [
+        "快取命中 " + p.cache_hits, "未命中 " + p.cache_misses,
+        "粗篩跳過 " + p.triage_skipped, "已用時間 " + seconds(p.elapsed_ms),
+        "預估剩餘時間 " + seconds(p.eta_ms),
+      ].join(" / ");
+      const list = document.createDocumentFragment();
+      for (const row of s.partial_findings) {
+        const item = document.createElement("li");
+        item.textContent = [labels[row.severity], row.file + ":" + row.start_line, row.title].join(" · ");
+        list.append(item);
+      }
+      $("#partial").replaceChildren(list);
       status.textContent = [
         labels[p.stage] !== labels[s.status] && labels[p.stage],
         labels[p.current_agent],
@@ -361,6 +377,7 @@ $("form").onsubmit = async (event) => {
   } catch (e) {
     status.textContent = "無法掃描。" + e.message;
   } finally {
+    $("#live").hidden = true;
     $("#start").disabled = false;
     cancel.hidden = true;
   }

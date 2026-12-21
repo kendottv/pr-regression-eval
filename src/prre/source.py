@@ -47,6 +47,11 @@ def config(file=None, agent_models=(), **opts):
             raise ValueError("設定檔受保護")
         user = yaml.safe_load(Path(file).read_text(encoding="utf-8")) or {}
         llm.update(user.pop("llm", {}))
+        for section in ("cache", "tiering"):
+            values = user.pop(section, {})
+            if not isinstance(values, dict) or values.keys() - d[section].keys():
+                raise ValueError(section + " 設定無效")
+            d[section].update(values)
         d.update(user)
     d.update(llm)
     d.update({k: v for k, v in opts.items() if v is not None})
@@ -69,7 +74,17 @@ def config(file=None, agent_models=(), **opts):
             raise ValueError("未知角色")
         models[role] = local_model(model)
     local_model(d["model"])
+    cache = d.pop("cache")
+    tier = d.pop("tiering")
     c = SimpleNamespace(**d)
+    c.cache_enabled = cache["enabled"]
+    c.model_tiering = tier["enabled"]
+    c.light_model = local_model(tier["light_model"])
+    validate_options(c)
+    d.pop("scan_profile")
+    d.pop("dynamic_num_ctx")
+    if type(c.num_predict) is not int or c.num_predict <= 0:
+        raise ValueError("num_predict 必須是正整數")
     c.agent_models = models
     if not isinstance(c.sensitive_patterns, list) or not all(
         isinstance(v, str) for v in c.sensitive_patterns
@@ -94,6 +109,18 @@ def config(file=None, agent_models=(), **opts):
             ):
                 raise ValueError("設定值無效 " + k)
     return c
+
+
+def validate_options(c):
+    if c.scan_profile not in ("full", "fast"):
+        raise ValueError("scan_profile 必須為 full 或 fast")
+    if type(c.max_workers) is not int or not 1 <= c.max_workers <= 4:
+        raise ValueError("max_workers 必須為 1 到 4 的整數")
+    if any(
+        type(v) is not bool
+        for v in (c.cache_enabled, c.model_tiering, c.dynamic_num_ctx)
+    ):
+        raise ValueError("cache、tiering 與 dynamic_num_ctx 必須為布林值")
 
 
 def validate(kind, target, c):
@@ -311,7 +338,7 @@ def clone(url, root, c, check):
     budget()
 
 
-def history(root, files, c, check, remote=False):
+def history(root, files, c, check, remote=False, counts_by_file=None):
     empty = dict(available=False, shallow=False, note="無 Git 歷史", files=[])
     if not (root / ".git").exists() or (root / ".git").is_symlink():
         return None, empty
@@ -348,6 +375,8 @@ def history(root, files, c, check, remote=False):
                         ),
                     )
                 )
+        if counts_by_file is not None:
+            counts_by_file.update((x["file"], x["commits"]) for x in rows)
         rows.sort(key=lambda r: -r["commits"])
         return commit, dict(
             available=True,

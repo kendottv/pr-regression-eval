@@ -1,12 +1,15 @@
+from concurrent.futures import ThreadPoolExecutor
+from .acceleration import metrics, plan
+from .cache import database, digest
 import os, stat, sys
 import json, time, shutil, threading, uuid, subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from collections import Counter
 import httpx
-from .source import validate, clone, inventory, chunks, history, reason
+from .source import validate, clone, inventory, history, reason
 from .agents import Review
-from .report import clean, model_info, summarize, markdown
+from .report import clean, model_info, summarize, markdown, order_findings
 
 
 def _retry_readonly(function, path, error):
@@ -45,6 +48,8 @@ class Cancelled(Exception):
 class Job:
     def __init__(self, c, source_type, target, mode):
         self.c = c
+        self.metrics = metrics(c)
+        self.partial = []
         self.kind = source_type
         self.target = validate(source_type, target, c)
         self.mode = mode
@@ -57,6 +62,7 @@ class Job:
         self.error = self.cleanup_error = None
         self.p = dict(
             stage="queued",
+            triage_skipped=0,
             current_agent=None,
             agent_steps_total=0,
             agent_steps_done=0,
@@ -71,7 +77,14 @@ class Job:
 
     def state(self):
         with self.lock:
+            elapsed = round(((self.end or time.monotonic()) - self.start) * 1000)
+            done = self.p["chunks_done"]
+            cache = self.metrics["cache_stats"].copy()
+            rows = [r.copy() for r in self.partial]
+            order_findings(rows)
             return dict(
+                scan_profile=self.c.scan_profile,
+                partial_findings=rows,
                 job_id=self.id,
                 status=self.status,
                 source_type=self.kind,
@@ -81,6 +94,18 @@ class Job:
                 cleanup_error=self.cleanup_error,
                 progress=dict(
                     self.p,
+                    cache_stats=cache,
+                    cache_hits=cache["hits"],
+                    cache_misses=cache["misses"],
+                    elapsed_ms=elapsed,
+                    eta_ms=(
+                        round(elapsed * (self.p["chunks_total"] - done) / done)
+                        if done
+                        else None
+                    ),
+                    chunks_per_minute=(
+                        round(done * 60000 / elapsed, 2) if elapsed else 0
+                    ),
                     elapsed_seconds=round(
                         (self.end or time.monotonic()) - self.start, 2
                     ),
@@ -102,6 +127,68 @@ class Job:
             if status:
                 self.status = status
                 self.p["stage"] = status
+
+    def scan(self, work, review, notify):
+        remaining = Counter(w[1] for w in work)
+        # Files with no chunks are already complete after planning.
+        with self.lock:
+            self.p["files_done"] = self.p["files_total"] - len(remaining)
+
+        def process(item):
+            priority, name, i, a, b, body, roles = item
+            with self.lock:
+                self.check()
+                self.p["current_file"] = clean(name)
+            part = Review(self, review.client, ())
+            if roles:
+                part.chunk(name, body, a, b, i, priority, roles)
+            with self.lock:
+                self.check()
+                remaining[name] -= 1
+                self.p["files_done"] += int(not remaining[name])
+                self.p["chunks_done"] += 1
+                self.p["triage_skipped"] += int(not roles)
+                self.partial.extend(part.findings)
+                self.p["current_file"] = clean(name)
+                snapshot = self.p.copy()
+            notify(snapshot)
+            return part
+
+        # A fixed number of consumers avoids queuing a future for every chunk.
+        pending = iter(enumerate(work))
+        results = [None] * len(work)
+
+        def consume():
+            while True:
+                with self.lock:
+                    self.check()
+                    next_item = next(pending, None)
+                if next_item is None:
+                    return
+                index, item = next_item
+                part = process(item)
+                results[index] = part.findings, part.rejected, part.errors
+                with self.lock:
+                    review.failed_chunks += part.failed_chunks
+                    for role, stats in part.stats.items():
+                        for k, v in stats.items():
+                            review.stats[role][k] += v
+                    for k, v in part.summary.items():
+                        review.summary[k] += v
+
+        with ThreadPoolExecutor(self.c.max_workers) as pool:
+            futures = [
+                pool.submit(consume) for _ in range(min(self.c.max_workers, len(work)))
+            ]
+            for future in futures:
+                future.result()
+        # Use planned order for stable ties, error lists and rejection IDs.
+        for findings, rejected, errors in results:
+            review.findings.extend(findings)
+            review.rejected.extend(rejected)
+            review.errors.extend(errors)
+        for i, row in enumerate(review.rejected, 1):
+            row["id"] = f"R{i}"
 
     def run(self, notify=lambda p: None):
         c = self.c
@@ -133,22 +220,33 @@ class Job:
             skipped.extend(dict(path=k, reason=v) for k, v in excluded.items())
             skipped.sort(key=lambda x: x["path"])
 
-            def split(text):
-                return chunks(text, c.chunk_max_chars, c.chunk_overlap_lines)
-
+            counts = {}
+            commit, hot = history(root, files, c, self.check, remote, counts)
+            work = plan(self, files, counts, {x["file"] for x in hot["files"]})
+            self.hashes = (
+                {name: digest(text) for name, text in files.items()}
+                if c.cache_enabled
+                else {}
+            )
             p = self.p
             p.update(
                 files_total=len(files),
-                chunks_total=sum(1 for text in files.values() for _ in split(text)),
+                chunks_total=len(work),
+                agent_steps_total=sum(len(w[-1]) for w in work),
             )
-
+            scan_start = time.monotonic()
             self.check("scanning")
-            with httpx.Client(
-                base_url=c.endpoint,
-                trust_env=False,
-                follow_redirects=False,
-                timeout=getattr(c, "agent_timeout_seconds", c.chunk_timeout_seconds),
-            ) as session:
+            with (
+                database(c) as self.cache,
+                httpx.Client(
+                    base_url=c.endpoint,
+                    trust_env=False,
+                    follow_redirects=False,
+                    timeout=getattr(
+                        c, "agent_timeout_seconds", c.chunk_timeout_seconds
+                    ),
+                ) as session,
+            ):
                 client = session if self.mode == "ollama" else None
                 model = (
                     model_info(client, c)
@@ -156,23 +254,15 @@ class Job:
                     else dict(name="mock", version="mock")
                 )
                 review = Review(self, client, files)
-                p["agent_steps_total"] = sum(
-                    len(review.dispatch[name])
-                    for name, text in files.items()
-                    for _ in split(text)
-                )
-                for name, text in files.items():
-                    self.check()
-                    p["current_file"] = clean(name)
-                    for i, (a, b, body) in enumerate(split(text), 1):
-                        self.check()
-                        review.chunk(name, body, a, b, i)
-                        p["chunks_done"] += 1
-                    p["files_done"] += 1
-                    notify(p)
+                self.scan(work, review, notify)
             self.check("summarizing")
             p["current_file"] = None
-            commit, hot = history(root, files, c, self.check, remote)
+            timing = self.metrics["timing"]
+            timing["scan_ms"] = round((time.monotonic() - scan_start) * 1000)
+            timing["llm_total_ms"] = round(timing["llm_total_ms"])
+            timing["avg_ms_per_chunk"] = (
+                round(timing["scan_ms"] / len(work), 2) if work else 0
+            )
             target = dict(
                 source_type=self.kind,
                 display_name=self.target.split("/")[-1] if remote else root.name,
@@ -181,7 +271,8 @@ class Job:
             target["url" if remote else "path"] = self.target
             total = p["chunks_total"]
             report = dict(
-                schema_version=3,
+                schema_version=4,
+                **self.metrics,
                 job_id=self.id,
                 target=target,
                 mode=self.mode,
@@ -216,6 +307,13 @@ class Job:
                 if isinstance(value, str):
                     target[key] = clean(value)
             summarize(report)
+            timing["total_ms"] = round((time.monotonic() - self.start) * 1000)
+            report["finding_counts"] = dict(
+                findings=len(review.findings),
+                rejected_findings=len(review.rejected),
+                by_category=report["category_counts"],
+                by_severity=report["severity_counts"],
+            )
             tmp = self.folder.with_suffix(".pending")
             self.check()
             tmp.mkdir(parents=True)
@@ -227,6 +325,7 @@ class Job:
                 with self.lock:
                     self.check()
                     tmp.rename(self.folder)
+                    self.partial = report["findings"]
                     self.end = time.monotonic()
             finally:
                 if tmp.exists():

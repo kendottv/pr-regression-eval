@@ -1,5 +1,7 @@
 data_root: 'D:\repo-risk-scanner'
 llm:
+  num_predict: 1024
+  dynamic_num_ctx: true
   endpoint: http://localhost:11434
   model: qwen2.5-coder:7b
   num_ctx: 8192
@@ -22,3 +24,10 @@ agents:
   dependency_config: {}
   quality: {}
   adjudicator: {}
+scan_profile: fast
+max_workers: 1
+cache:
+  enabled: true
+tiering:
+  enabled: false
+  light_model: qwen2.5:3b

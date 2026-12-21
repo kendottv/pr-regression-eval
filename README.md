@@ -1,4 +1,4 @@
-# 專案風險掃描器 v4
+# 專案風險掃描器 v5
 
 以本機 Ollama 進行防禦性程式碼審查，涵蓋資安防禦（security）、相依與設定（dependency_config）及程式品質（quality）。Git 修改熱點由版本歷史統計。模型只應提供防禦性修補建議，結果需人工複核。送出片段前及匯出證據前會將符合憑證樣式的內容替換為 [REDACTED]。
 
@@ -39,7 +39,7 @@ POST /api/scans 接受 source_type（local 或 github）、target 及選填的 m
 
 掃描器先清理本機目標前後空白，去掉一對相同的外層單引號或雙引號，再清理空白。網頁貼上、離開欄位和送出時都會更新路徑。GitHub 網址不去引號。只接受公開倉庫，私人專案請使用本機資料夾。
 
-每個分塊按相對檔名分派，忽略大小寫。原始碼交給 security 和 quality，requirements*.txt、Dockerfile 與其變體、YAML、TOML、JSON、INI、CFG 交給 security 和 dependency_config。setup.py、文件和其他文字檔交給三位專家。各專家獨立審查後，adjudicator 用同一段編號內容逐筆複核。所有呼叫依序執行，不合併重複候選。大型專案可能需要較長時間。
+每個分塊按相對檔名分派，忽略大小寫。原始碼交給 security 和 quality，requirements*.txt、Dockerfile 與其變體、YAML、TOML、JSON、INI、CFG 交給 security 和 dependency_config。setup.py、文件和其他文字檔交給三位專家。各專家獨立審查後，adjudicator 用同一段編號內容逐筆複核。同一分塊的呼叫依序執行，不合併重複候選。大型專案可能需要較長時間。
 
 四角色預設共用 llm.model。可在 YAML 指定個別模型，例如：
 
@@ -56,6 +56,25 @@ POST /api/scans 接受 source_type（local 或 github）、target 及選填的 m
 
 進度的 stage 與 current_agent 顯示目前階段與角色。agent_steps_total 起初計入分派的專家，隨候選數增加裁決工作。agent_steps_done 計入已結束的步驟，每次重試仍屬同一步。任一角色失敗會留下錯誤，該分塊在 chunk_stats 只算失敗一次，其他角色繼續執行。
 
-JSON schema_version 為 3。dispatch 記錄分派，agent_models 與 agent_stats 記錄角色模型、邏輯呼叫數、成功、失敗和候選數。裁決角色的候選數為收到的筆數。adjudication_summary 統計確認、降級、誤報和未複核。裁決失敗保留專家原級並標示 unreviewed。主統計只計 findings，包含未複核及不經裁決的 Git 熱點。rejected_findings 另存誤報，可在網頁勾選「顯示已判定誤報」查看。展開項目可比較原判與裁決理由。Markdown 也保留這些資訊。
+JSON schema_version 為 4。dispatch 記錄分派，agent_models 與 agent_stats 記錄角色模型、邏輯呼叫數、成功、失敗和候選數。裁決角色的候選數為收到的筆數。adjudication_summary 統計確認、降級、誤報和未複核。裁決失敗保留專家原級並標示 unreviewed。主統計只計 findings，包含未複核及不經裁決的 Git 熱點。rejected_findings 另存誤報，可在網頁勾選「顯示已判定誤報」查看。展開項目可比較原判與裁決理由。Markdown 也保留這些資訊。
 
-mock 每個專家用首行產生一筆模擬候選，品質項降級，分派給相依專家的檔案中資安項判為誤報，其餘確認。此模式僅示範流程。模型可能受片段中的文字影響，也可能誤判，請人工核對證據。
+mock 每個專家在首行標示一筆模擬候選，品質項降級，分派給相依專家的檔案中資安項判為誤報，其餘確認。此模式僅示範流程。模型可能受片段中的文字影響，也可能誤判，請人工核對證據。
+
+## 全量與加速
+
+預設 scan_profile 為 fast（加速）。先依遮蔽後的內容與 Git 歷史粗篩，依 high、normal、low、skip 排序，同級依提交數由多到少，再依相對路徑及分塊編號。風險訊號及熱點優先。fast 跳過空白、純註解或說明及空的套件初始化分塊。其餘低訊號文件只交給 security，requirements 類相依檔另交給 dependency_config。因此可能漏掉文件中的品質問題。full（全量）記錄相同粗篩資訊，所有分塊保留完整分派。兩種模式都逐筆裁決候選。
+
+CLI 的 --scan-profile、--workers 與 --no-cache 可覆寫設定。網頁可選模式及停用快取。POST /api/scans 可傳 scan_profile、cache（布林）及 max_workers。輪詢的 partial_findings 僅列已完成分塊的保留項目，完成後包含 Git 熱點。進度包含快取命中、未命中、跳過數、耗時與預估剩餘時間。
+
+cache.enabled 預設 true。資料根目錄下的 cache/chunk_cache.sqlite 使用 WAL，只存成功且通過驗證的遮蔽結果。遮蔽後的整檔內容、分塊編號、角色、模型、提示或輸出格式、分塊長度或重疊設定改變會失效。裁決另比對候選內容。mock 與實際推論分開儲存。--no-cache 完全停用讀寫。停止掃描並關閉服務後可刪除資料庫清空快取。
+
+max_workers 預設 1，範圍 1 至 4。分塊可並行，但 Ollama 的 OLLAMA_NUM_PARALLEL 與可用顯示記憶體會限制效益，掃描器不調整伺服器設定。tiering.enabled 預設 false。開啟後僅 low 分塊的 quality 使用 tiering.light_model（預設 qwen2.5:3b）。llm.dynamic_num_ctx 預設 true，依提示字元數加 llm.num_predict（預設 1024）及 256 選擇 2048、4096、8192 或更高的設定上限，最多為 --num-ctx 或 llm.num_ctx。關閉時固定使用上限。截斷造成 JSON 無法解析時，移除輸出限制再試一次。
+
+## RQ3 對照
+
+固定專案版本、模型、硬體與 worker 數，將匯出檔放在專案外。兩次都關閉快取，避免第二次受益於第一次的結果。
+
+    prre scan sample --scan-profile full --no-cache --workers 1 --export-json "$PRRE_DATA_ROOT/full.json" --export-md "$PRRE_DATA_ROOT/full.md"
+    prre scan sample --scan-profile fast --no-cache --workers 1 --export-json "$PRRE_DATA_ROOT/fast.json" --export-md "$PRRE_DATA_ROOT/fast.md"
+
+核對 acceleration、cache_stats 與 inference_stats，對照 timing 的總耗時、掃描耗時及實際模型生成請求數，再用 triage_stats、triage 與 finding_counts 檢查節省的呼叫與發現差異。請人工複核差異，發現數本身無法代表 Recall。加上 --mode mock 可離線驗證流程，無法量測推論效能。

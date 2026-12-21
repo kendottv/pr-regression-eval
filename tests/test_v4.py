@@ -133,6 +133,8 @@ def scan(cfg, project):
 
 
 def test_dispatch(cfg, project, endpoint):
+    cfg.scan_profile = "full"
+    cfg.cache_enabled = False
     code = ["security", "quality"]
     settings = ["security", "dependency_config"]
     expected = {
@@ -161,6 +163,8 @@ def test_dispatch(cfg, project, endpoint):
 
 
 def test_verdicts_and_redaction(cfg, project, endpoint, caplog, capsys):
+    cfg.scan_profile = "full"
+    cfg.cache_enabled = False
     (project / "main.py").rename(project / "note.md")
     (project / "note.md").write_text("api_key=source_marker", encoding="utf-8")
     (project / "secrets.test").write_text("blocked_marker", encoding="utf-8")
@@ -168,7 +172,7 @@ def test_verdicts_and_redaction(cfg, project, endpoint, caplog, capsys):
     url = submit(client, f'"{project}"', "ollama")
     state = wait(client, url)
     r = timed(client, url + "/report").json()
-    assert r["schema_version"] == 3
+    assert r["schema_version"] == 4
     assert r["adjudication_summary"] == dict(
         candidates=3, confirmed=1, downgraded=1, rejected_false_positive=1, unreviewed=0
     )
@@ -195,6 +199,8 @@ def test_verdicts_and_redaction(cfg, project, endpoint, caplog, capsys):
 
 
 def test_isolated_failures(cfg, project, endpoint):
+    cfg.scan_profile = "full"
+    cfg.cache_enabled = False
     for case in ["FAIL_CASE", "HTTP_CASE", "BAD_LEVEL"]:
         (project / (case + ".md")).write_text(case, encoding="utf-8")
     r = scan(cfg, project)

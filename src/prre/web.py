@@ -1,3 +1,5 @@
+from copy import copy
+from .source import validate_options
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re, json
@@ -26,19 +28,41 @@ def create_app(c, mode="ollama"):
     @app.post("/api/scans", status_code=202)
     def start(body: dict):
         try:
-            if body.keys() - {"source_type", "target", "mode"}:
+            if body.keys() - {
+                "source_type",
+                "target",
+                "mode",
+                "cache",
+                "scan_profile",
+                "max_workers",
+                "workers",
+            }:
                 raise ValueError("不支援的欄位")
             selected = body.get("mode", mode)
             if selected not in ("ollama", "mock") or not isinstance(
                 body.get("target"), str
             ):
                 raise ValueError("目標或模式無效")
-            j = Job(c, body.get("source_type"), body["target"], selected)
+            options = copy(c)
+            options.scan_profile = body.get("scan_profile", c.scan_profile)
+            options.cache_enabled = body.get("cache", c.cache_enabled)
+            if "workers" in body and "max_workers" in body:
+                raise ValueError("worker 數重複")
+            options.max_workers = body.get(
+                "max_workers", body.get("workers", c.max_workers)
+            )
+            validate_options(options)
+            j = Job(options, body.get("source_type"), body["target"], selected)
         except (OSError, RuntimeError, ValueError) as e:
             return JSONResponse({"error": str(e)}, 400)
         jobs[j.id] = j
         pool.submit(j.run)
-        return dict(job_id=j.id, status="queued")
+        return dict(
+            job_id=j.id,
+            status="queued",
+            scan_profile=options.scan_profile,
+            cache=options.cache_enabled,
+        )
 
     def folder(job_id):
         if not re.fullmatch("[a-f0-9]{32}", job_id):
@@ -70,6 +94,8 @@ def create_app(c, mode="ollama"):
             status="completed",
             target=t.get("url") or t.get("path"),
             mode=r["mode"],
+            scan_profile=r.get("scan_profile", "full"),
+            partial_findings=r["findings"],
             source_type=t["source_type"],
             error=None,
             cleanup_error=None,
@@ -85,6 +111,13 @@ def create_app(c, mode="ollama"):
                 current_file=None,
                 errors=len(r["errors"]),
                 elapsed_seconds=elapsed,
+                elapsed_ms=round(elapsed * 1000),
+                eta_ms=0,
+                chunks_per_minute=m * 60 / elapsed if elapsed else 0,
+                cache_hits=r.get("cache_stats", {}).get("hits", 0),
+                cache_misses=r.get("cache_stats", {}).get("misses", 0),
+                cache_stats=r.get("cache_stats", {}),
+                triage_skipped=r.get("triage_stats", {}).get("chunks_skipped", 0),
             ),
         )
 
