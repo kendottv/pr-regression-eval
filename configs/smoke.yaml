@@ -1,0 +1,14 @@
+data_root: .prre-smoke
+adapter: pandas_github
+llm:
+  model: mock-review:v1
+embedding:
+  model: mock-embedding:v1
+eval:
+  start: '2023-01-01'
+  end: '2024-01-01'
+seed: 42
+retrieval:
+  top_k: 3
+threshold: 0.5
+diff_max_chars: 1000
