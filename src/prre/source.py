@@ -24,7 +24,20 @@ def protected(path, extra=()):
     return any(sensitive(n, extra) for n in Path(path).parts)
 
 
-def config(file=None, **opts):
+ROLES = ("security", "dependency_config", "quality", "adjudicator")
+
+
+def local_model(value):
+    if (
+        not isinstance(value, str)
+        or not re.fullmatch(r"[\w.-]+(?::[\w.-]+)?", value)
+        or re.search("cloud|remote", value, re.I)
+    ):
+        raise ValueError("只允許本機模型及 loopback 端點")
+    return value
+
+
+def config(file=None, agent_models=(), **opts):
     d = yaml.safe_load(
         Path(__file__).with_name("defaults.yaml").read_text(encoding="utf-8")
     )
@@ -38,20 +51,34 @@ def config(file=None, **opts):
     d.update(llm)
     d.update({k: v for k, v in opts.items() if v is not None})
     d["data_root"] = Path(os.getenv("PRRE_DATA_ROOT") or d["data_root"]).resolve()
+    agents = d.pop("agents")
+    if not isinstance(agents, dict) or set(agents) - set(ROLES):
+        raise ValueError("角色設定錯誤")
+    models = {}
+    for role in ROLES:
+        settings = agents.get(role, {})
+        if not isinstance(settings, dict) or set(settings) - {"model"}:
+            raise ValueError("角色模型設定錯誤")
+        default = local_model(settings.get("model", d["model"]))
+        models[role] = local_model(
+            os.getenv("PRRE_AGENT_MODEL_" + role.upper(), default)
+        )
+    for pair in agent_models:
+        role, _, model = pair.partition("=")
+        if role not in ROLES:
+            raise ValueError("未知角色")
+        models[role] = local_model(model)
+    local_model(d["model"])
     c = SimpleNamespace(**d)
+    c.agent_models = models
     if not isinstance(c.sensitive_patterns, list) or not all(
         isinstance(v, str) for v in c.sensitive_patterns
     ):
         raise ValueError("敏感檔樣式必須為字串清單")
     if any((c.data_root / n).is_symlink() for n in ("tmp", "scans")):
         raise ValueError("資料子目錄不可使用符號連結")
-    if (
-        protected(c.data_root)
-        or not re.fullmatch(
-            r"http://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?/?", c.endpoint
-        )
-        or not re.fullmatch(r"[\w.-]+(?::[\w.-]+)?", c.model)
-        or re.search("cloud|remote", c.model, re.I)
+    if protected(c.data_root) or not re.fullmatch(
+        r"http://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?/?", c.endpoint
     ):
         raise ValueError("只允許本機模型及 loopback 端點")
     for k, v in d.items():
@@ -77,6 +104,9 @@ def validate(kind, target, c):
         ):
             raise ValueError("公開 GitHub 網址格式錯誤")
         return target.rstrip("/").removesuffix(".git")
+    target = target.strip()
+    if len(target) >= 2 and target[0] in ("'", '"') and target[0] == target[-1]:
+        target = target[1:-1].strip()
     p = Path(target).resolve()
     if (
         kind != "local"
