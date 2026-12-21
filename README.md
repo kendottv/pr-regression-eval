@@ -72,3 +72,24 @@ python -m prre evaluate --config configs/full.yaml
 - 事件時間 T 是 PR 建立時間。GitHub REST 提供現有版本與合併變更，無法完整重建初次送審內容。檔名、增刪行及依 `diff_max_chars` 截斷的 patch 採用 PR files API，二進位或過大檔案可能沒有 patch。PR 更新晚於合併、issue 更新晚於建立時，保守隱去相應標題及內文。標註仍使用快照中的 issue 內文。
 - 歷史文件依 PR 合併、issue 建立、revert 合併及 Regression 加標時間分別生效。只檢索嚴格早於 T 的文件，排除自身和正例依據。每個 run 保存事件、檢索結果、可用時間目錄、標註、預測、模型版本、設定及快照資訊。若稽核發現時間、來源或引用違規，指令會以非零結束。
 - 門檻固定為設定值，預設 0.5。輸出格式錯誤或引用未知 ID 的結果以低風險佔位並記入 `invalid.jsonl`，不給命中分數，正例仍列入 Recall 與 AP 分母。AP 依同分群組計算。延遲包括逐筆檢索及推論，排除建索引時間。完整模式每半秒以 nvidia-smi 取樣各 GPU 已用記憶體的最大值，取樣失敗時記為 null。結果見 `runs/<run_id>/metrics.json` 與 `report.md`。
+
+## 本機互動 Demo
+
+在專案根目錄執行下列指令即可離線試測（安裝相依套件後不需要網路或 GPU）。
+
+```sh
+python -m pip install -e ".[test,demo]"
+python -m prre smoke --config configs/smoke.yaml
+python -m prre demo --mode mock --config configs/smoke.yaml
+```
+
+開啟 [評測儀表板](http://127.0.0.1:8000/) 切換系統、調整門檻並點選 PR。展開「完整指標與原始報告」可查閱原始結果。
+在 [即時試測](http://127.0.0.1:8000/sandbox) 選用範例或貼上 diff。Mock 分數僅供展示。
+
+完整資料集建立後，啟動本機 Ollama 並確認設定中的模型已安裝，再執行
+`python -m prre demo --config configs/full.yaml`。預設使用 Ollama，僅監聽
+`127.0.0.1:8000`。可用 `--host`、`--port` 調整。服務沒有登入機制，允許讀取指定的本機評測路徑，請勿對外開放。
+
+- `--runs-dir .prre-smoke` 會列出 `.prre-smoke/runs/` 下的評測紀錄。搜尋根目錄依序取 `--runs-dir`、 `PRRE_DATA_ROOT`、設定檔的 `data_root`、預設值 `D:\pr-regression-eval`。
+- 試測每次都核對 `processed/dataset.json` 記載的文件 SHA256。只有 mock 模式在完整文件及其清單均不存在時才改用 `processed/smoke/`，並標示資料來源。
+- 首次試測需在記憶體建立全部文件的向量索引，可能耗時且需要大量記憶體。重啟服務後會重新建立。試測不寫入向量快取或保存紀錄。
