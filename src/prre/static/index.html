@@ -1,106 +1,92 @@
 <!doctype html>
-<html lang="zh-Hant">
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>PR Review · 回歸風險評測</title>
-  <link rel="stylesheet" href="/static/style.css" />
-  <script defer src="/static/app.js"></script>
-  <header>
-    <nav>
+<html lang="zh-Hant" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>專案風險掃描</title>
+    <link rel="stylesheet" href="/static/style.css" />
+    <script defer src="/static/app.js"></script>
+  </head>
+  <body>
+    <header>
       <strong
-        ><svg viewBox="0 0 32 32" aria-hidden="true">
-          <rect width="32" height="32" rx="9" fill="#175ad7" />
-          <g stroke="white" stroke-width="2" fill="none">
-            <path d="M10 10v12m12 0v-9q0-5-6-5m3-3-3 3 3 3" />
-            <circle cx="10" cy="9" r="2" />
-            <circle cx="10" cy="23" r="2" />
-            <circle cx="22" cy="23" r="2" />
-          </g></svg
-        >PR Review</strong
+        ><svg viewBox="0 0 24 24">
+          <path d="M3 4h18v16H3zM7 9l3 3-3 3m6 0h4" />
+        </svg>
+        專案風險掃描</strong
       >
-      <a href="/">評測儀表板</a><a href="/sandbox">即時試測</a>
-    </nav>
-  </header>
-  <main>
-    <div id="dashboard" hidden>
-      <small>01 &nbsp; / &nbsp; EVALUATION</small>
-      <h1>評測儀表板</h1>
-      <form id="picker" class="bar">
-        <select id="runs" aria-label="評測紀錄"></select>
-        <input
-          id="path"
-          placeholder="或輸入其他執行目錄的絕對路徑"
-          aria-label="絕對路徑"
-        /><button>載入</button>
+      <button id="theme">
+        <svg viewBox="0 0 24 24">
+          <g class="sun">
+            <circle cx="12" cy="12" r="5" />
+            <path
+              d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"
+            />
+          </g>
+          <path class="moon" d="M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12Z" /></svg
+        >日間／夜間
+      </button>
+    </header>
+    <main>
+      <h1>掃描專案</h1>
+      <p>
+        在本機審查資安防禦、相依與設定、程式品質，並整理 Git 修改熱點。請人工複核修補建議。
+      </p>
+      <form>
+        <label
+          >來源<select id="source">
+            <option value="local">本機資料夾</option>
+            <option value="github">公開 GitHub</option>
+          </select></label
+        ><label class="wide"
+          >掃描目標<input
+            required
+            id="target"
+            placeholder="輸入資料夾路徑或 GitHub 網址" /></label
+        ><label
+          >分析方式<select id="mode">
+            <option value="">服務預設</option>
+            <option value="mock">離線模擬</option>
+            <option value="ollama">本機 Ollama</option>
+          </select></label
+        >
+        <button id="start">
+          <svg viewBox="0 0 24 24"><path d="M6 3v18l14-9Z" /></svg>開始掃描
+        </button>
       </form>
-      <p id="status" role="status"></p>
-      <div id="overview" hidden>
+      <section>
+        <div class="bar">
+          <span role="status"
+            ><svg viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 7v6m0 2v2" /></svg
+            ><span id="status">等待掃描</span></span
+          ><button hidden id="cancel">
+            <svg viewBox="0 0 24 24"><path d="M5 5h14v14H5z" /></svg>取消
+          </button>
+        </div>
+        <progress max="1" value="0"></progress>
+      </section>
+      <article hidden>
+        <div class="bar">
+          <h2>掃描報告</h2>
+          <nav></nav>
+        </div>
+        <p id="meta"></p>
+        <div id="counts"></div>
         <section>
           <div class="bar">
-            <h2>評測總覽</h2>
-            <span id="audit"></span>
+            <h2>檔案發現</h2>
+            <select aria-label="類別" id="category"></select
+            ><select aria-label="嚴重度" id="severity"></select>
           </div>
-          <div id="models"></div>
-          <details>
-            <summary>完整指標與原始報告</summary>
-            <div id="metrics" class="scroll"></div>
-            <pre id="report"></pre>
-          </details>
+          <div id="list"></div>
         </section>
-        <section>
-          <div class="bar">
-            <h2>門檻分析</h2>
-            <select id="system" aria-label="評測系統">
-              <option value="rag_multi_agent">RAG 多代理</option>
-              <option value="baseline_llm">Baseline LLM</option>
-            </select>
-            <label for="threshold"
-              >高風險門檻 <output id="score"></output></label
-            ><input type="range" min="0" max="1" step=".01" id="threshold" />
-          </div>
-          <div id="stats" aria-live="polite"></div>
-          <h2 id="count"></h2>
-          <div class="scroll" id="events"></div>
-        </section>
-      </div>
-      <dialog>
-        <button id="close">關閉</button>
-        <div id="detail"></div>
-      </dialog>
-    </div>
-    <div id="sandbox" hidden>
-      <small>02 &nbsp; / &nbsp; SANDBOX</small>
-      <h1>即時 PR 風險試測</h1>
-      <div class="grid">
-        <section>
-          <h2>變更內容</h2>
-          <div id="samples" class="bar"></div>
-          <form id="change">
-            <label
-              >PR 標題<input name="title" required placeholder="簡述這次變更"
-            /></label>
-            <label
-              >內文（選填）<textarea rows="3" name="body"></textarea>
-            </label>
-            <label
-              >程式差異 · Diff<textarea
-                rows="10"
-                name="diff"
-                required
-                spellcheck="false"
-                placeholder="貼上 unified diff"
-              ></textarea>
-            </label>
-            <button>開始多代理審查</button>
-          </form>
-        </section>
-        <section>
-          <h2>風險評估</h2>
-          <div id="result" role="status">
-            貼上變更內容或選用範例，即可檢視風險分數、判斷理由及歷史文件。試測紀錄不會儲存。
-          </div>
-        </section>
-      </div>
-    </div>
-  </main>
+        <div id="extra"></div>
+      </article>
+    </main>
+    <template
+      ><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10" /></svg
+    ></template>
+  </body>
 </html>

@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PR Review · 回歸風險評測</title>
+  <link rel="stylesheet" href="/static/style.css" />
+  <script defer src="/static/app.js"></script>
+  <header>
+    <nav>
+      <strong
+        ><svg viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="9" fill="#175ad7" />
+          <g stroke="white" stroke-width="2" fill="none">
+            <path d="M10 10v12m12 0v-9q0-5-6-5m3-3-3 3 3 3" />
+            <circle cx="10" cy="9" r="2" />
+            <circle cx="10" cy="23" r="2" />
+            <circle cx="22" cy="23" r="2" />
+          </g></svg
+        >PR Review</strong
+      >
+      <a href="/">評測儀表板</a><a href="/sandbox">即時試測</a>
+    </nav>
+  </header>
+  <main>
+    <div id="dashboard" hidden>
+      <small>01 &nbsp; / &nbsp; EVALUATION</small>
+      <h1>評測儀表板</h1>
+      <form id="picker" class="bar">
+        <select id="runs" aria-label="評測紀錄"></select>
+        <input
+          id="path"
+          placeholder="或輸入其他執行目錄的絕對路徑"
+          aria-label="絕對路徑"
+        /><button>載入</button>
+      </form>
+      <p id="status" role="status"></p>
+      <div id="overview" hidden>
+        <section>
+          <div class="bar">
+            <h2>評測總覽</h2>
+            <span id="audit"></span>
+          </div>
+          <div id="models"></div>
+          <details>
+            <summary>完整指標與原始報告</summary>
+            <div id="metrics" class="scroll"></div>
+            <pre id="report"></pre>
+          </details>
+        </section>
+        <section>
+          <div class="bar">
+            <h2>門檻分析</h2>
+            <select id="system" aria-label="評測系統">
+              <option value="rag_multi_agent">RAG 多代理</option>
+              <option value="baseline_llm">Baseline LLM</option>
+            </select>
+            <label for="threshold"
+              >高風險門檻 <output id="score"></output></label
+            ><input type="range" min="0" max="1" step=".01" id="threshold" />
+          </div>
+          <div id="stats" aria-live="polite"></div>
+          <h2 id="count"></h2>
+          <div class="scroll" id="events"></div>
+        </section>
+      </div>
+      <dialog>
+        <button id="close">關閉</button>
+        <div id="detail"></div>
+      </dialog>
+    </div>
+    <div id="sandbox" hidden>
+      <small>02 &nbsp; / &nbsp; SANDBOX</small>
+      <h1>即時 PR 風險試測</h1>
+      <div class="grid">
+        <section>
+          <h2>變更內容</h2>
+          <div id="samples" class="bar"></div>
+          <form id="change">
+            <label
+              >PR 標題<input name="title" required placeholder="簡述這次變更"
+            /></label>
+            <label
+              >內文（選填）<textarea rows="3" name="body"></textarea>
+            </label>
+            <label
+              >程式差異 · Diff<textarea
+                rows="10"
+                name="diff"
+                required
+                spellcheck="false"
+                placeholder="貼上 unified diff"
+              ></textarea>
+            </label>
+            <button>開始多代理審查</button>
+          </form>
+        </section>
+        <section>
+          <h2>風險評估</h2>
+          <div id="result" role="status">
+            貼上變更內容或選用範例，即可檢視風險分數、判斷理由及歷史文件。試測紀錄不會儲存。
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+</html>

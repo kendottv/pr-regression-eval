@@ -1,273 +1,168 @@
+:root[data-theme="light"] {
+  --base: #f2f5f9;
+  --panel: white;
+  --ink: #182942;
+  --dim: #52647b;
+  --edge: #dce3ec;
+  --accent: #126c60;
+  --on: white;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --base: #101722;
+  --panel: #192332;
+  --ink: #eff6ff;
+  --dim: #b4c4d6;
+  --edge: #36465b;
+  --accent: #6ee1c6;
+  --on: #10251d;
+  color-scheme: dark;
+}
+[data-theme="dark"] .sun,
+[data-theme="light"] .moon,
+[hidden] {
+  display: none !important;
+}
 * {
   box-sizing: border-box;
 }
 body {
   margin: 0;
-  background: #f4f7fb;
-  color: #172943;
+  background: var(--base);
+  color: var(--ink);
   font:
-    15px/1.6 system-ui,
+    16px/1.7 system-ui,
     sans-serif;
-  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 header,
+form,
 section,
-dialog {
-  background: white;
-  border: 1px solid #dce4ef;
-}
+.bar,
 nav,
-main {
-  width: min(1140px, 92%);
-  margin: auto;
-}
-nav,
-strong,
-.bar {
+#counts {
   display: flex;
+  gap: 12px;
   align-items: center;
-  gap: 14px;
   flex-wrap: wrap;
 }
-nav {
-  gap: 4vw;
+header,
+.bar {
+  justify-content: space-between;
+}
+header {
+  padding: 16px 6%;
+  background: var(--panel);
+  border-bottom: 1px solid var(--edge);
 }
 strong {
   font-size: 19px;
-  letter-spacing: -0.6px;
-}
-svg {
-  width: 34px;
-}
-a {
-  color: #596980;
-  text-decoration: none;
-  padding: 20px 0;
-  border-bottom: 3px solid transparent;
-  font-weight: 600;
-}
-a[aria-current] {
-  color: #175ad7;
-  border-color: currentColor;
 }
 main {
-  padding: 36px 0;
+  width: min(1080px, 92%);
+  margin: 48px auto;
 }
-small {
-  font: bold 12px monospace;
-  letter-spacing: 2px;
-  color: #175ad7;
-}
-h1 {
-  font-size: clamp(26px, 4vw, 34px);
-  margin: 3px 0 20px;
+h1,
+h2,
+h3 {
+  margin: 0;
 }
 h2 {
-  font-size: 18px;
-  margin: 0 auto 0 0;
+  font-size: 20px;
+  margin-right: auto;
+}
+p,
+label {
+  color: var(--dim);
 }
 section,
-dialog {
-  border-radius: 16px;
-  padding: 24px;
-  margin-top: 18px;
-  box-shadow: 0 4px 14px #18326006;
-  min-width: 0;
+form,
+#counts div {
+  background: var(--panel);
+  padding: 22px;
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  margin: 16px 0;
 }
-dialog {
-  margin: auto;
-  width: min(850px, 95%);
-  color: inherit;
+section {
+  display: block;
 }
-dialog::backdrop {
-  background: #101d3659;
+form {
+  align-items: end;
 }
-#close {
-  float: right;
-  position: sticky;
-  top: 0;
+.wide {
+  flex: 1 1 300px;
 }
 button,
 input,
 select,
-textarea {
-  border-radius: 8px;
-  padding: 10px 13px;
-  background: white;
-  color: inherit;
-  border: 1px solid #cad6e5;
+a {
   font: inherit;
-  min-width: 0;
-  max-width: 100%;
+  color: inherit;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  padding: 9px 14px;
+  min-height: 46px;
+  text-decoration: none;
 }
-input {
-  flex: 1;
-  accent-color: #175ad7;
-}
-#path {
-  min-width: min(240px, 100%);
+input,
+label select {
+  display: block;
+  width: 100%;
+  margin-top: 5px;
 }
 button,
-summary,
 select,
-input[type="range"] {
+a {
   cursor: pointer;
 }
-button {
-  background: #175ad7;
-  color: white;
-  border-color: transparent;
-  font-weight: 600;
+button:hover,
+a:hover {
+  border-color: var(--accent);
 }
-button:hover {
-  filter: brightness(0.92);
+#start {
+  background: var(--accent);
+  color: var(--on);
 }
 button:disabled {
-  opacity: 0.6;
+  opacity: 0.55;
 }
-summary,
-output,
-#samples button,
-td button {
-  color: #1553bd;
-  font-weight: 600;
+svg {
+  width: 20px;
+  height: 20px;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  fill: none;
+  vertical-align: middle;
+  margin-right: 7px;
 }
-#samples button,
-td button {
-  background: #eaf2ff;
-  padding: 5px 10px;
-  font-size: 14px;
+progress {
+  width: 100%;
+  height: 10px;
+  accent-color: var(--accent);
 }
-#samples,
-#models,
-details,
-form label {
-  display: block;
-  margin-top: 16px;
-}
-#samples button {
-  margin: 0 8px 6px 0;
-}
-#models,
-#result,
-#status {
-  color: #52637b;
-  overflow-wrap: anywhere;
-}
-#audit,
-.ok,
-.high {
-  color: #00755c;
-  background: #e3f8f1;
-  border-radius: 8px;
-  padding: 4px 10px;
-  font-size: 14px;
-}
-.high,
-#audit.high {
-  color: #aa341c;
-  background: #fff0e9;
-}
-#stats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
-  gap: 10px;
-  margin: 22px 0 28px;
-}
-#stats div,
-pre {
-  background: #f5f8fc;
-  padding: 14px;
-  border-radius: 10px;
-}
-#stats div:nth-child(-n + 3) {
-  background: #eaf2ff;
-  color: #1553bd;
+#counts div {
+  flex: 1;
+  margin: 0;
 }
 b {
   display: block;
-  font-size: 25px;
+  font-size: 26px;
+  color: var(--accent);
 }
-.scroll {
-  overflow: auto;
-  margin-top: 12px;
+h3 {
+  margin: 24px 0 8px;
 }
-table {
-  border-collapse: collapse;
-  width: 100%;
-  font-size: 14px;
-  text-align: left;
-}
-td,
-th {
-  padding: 12px;
-  border-bottom: 1px solid #e1e7ef;
-  white-space: nowrap;
-}
-th {
-  background: #f5f8fc;
-  color: #586981;
-}
-#events tr:has(td) {
-  cursor: pointer;
-}
-#events tr:hover {
-  background: #f4f8ff;
-}
-#events td:nth-child(2) {
-  white-space: normal;
-  min-width: 170px;
-  overflow-wrap: anywhere;
-}
-.grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 18px;
-  align-items: start;
-}
-#change input,
-textarea,
-#change button {
+section button {
   display: block;
+  text-align: left;
   width: 100%;
-  margin: 6px 0 16px;
-}
-textarea[name="diff"],
-pre {
-  font: 14px/1.6 monospace;
+  margin: 6px 0;
 }
 pre {
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  max-height: 420px;
-  overflow: auto;
-}
-#result {
-  margin-top: 20px;
-}
-#result b {
-  font-size: 36px;
-  color: #175ad7;
-}
-@media (max-width: 760px) {
-  .grid {
-    grid-template-columns: 1fr;
-  }
-  section {
-    padding: 16px;
-  }
-  strong {
-    font-size: 15px;
-    gap: 5px;
-  }
-  nav {
-    gap: 12px;
-    font-size: 14px;
-  }
-  svg {
-    width: 25px;
-  }
-  #runs {
-    width: 100%;
-  }
+  background: var(--base);
+  padding: 16px;
+  font: inherit;
 }
