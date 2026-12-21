@@ -1,0 +1,18 @@
+data_root: 'D:\repo-risk-scanner'
+llm:
+  endpoint: http://localhost:11434
+  model: qwen2.5-coder:7b
+  num_ctx: 8192
+chunk_timeout_seconds: 120
+chunk_retries: 1
+chunk_max_chars: 6000
+chunk_overlap_lines: 10
+max_file_bytes: 1048576
+minified_bytes: 65536
+lockfile_bytes: 131072
+max_clone_bytes: 524288000
+clone_timeout_seconds: 300
+git_depth: 200
+hotspot_top_n: 20
+max_concurrent_scans: 1
+sensitive_patterns: []

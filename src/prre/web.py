@@ -1,0 +1,101 @@
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import re, json
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.exceptions import RequestValidationError
+from .job import Job
+
+
+def create_app(c, mode="ollama"):
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    pool = ThreadPoolExecutor(c.max_concurrent_scans)
+    jobs = {}
+    static = Path(__file__).with_name("static")
+    app.mount("/static", StaticFiles(directory=static))
+
+    @app.get("/")
+    def home():
+        return FileResponse(static / "index.html")
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request, exc):
+        return JSONResponse({"error": "輸入格式錯誤"}, 400)
+
+    @app.post("/api/scans", status_code=202)
+    def start(body: dict):
+        try:
+            selected = body.get("mode", mode)
+            if selected not in ("ollama", "mock") or not isinstance(
+                body.get("target"), str
+            ):
+                raise ValueError("目標或模式無效")
+            j = Job(c, body.get("source_type"), body["target"], selected)
+        except (OSError, RuntimeError, ValueError) as e:
+            return JSONResponse({"error": str(e)}, 400)
+        jobs[j.id] = j
+        pool.submit(j.run)
+        return dict(job_id=j.id, status="queued")
+
+    def folder(job_id):
+        if not re.fullmatch("[a-f0-9]{32}", job_id):
+            raise HTTPException(404)
+        if job_id in jobs and jobs[job_id].status != "completed":
+            raise HTTPException(409)
+        path = c.data_root / "scans" / job_id
+        if not (path / "report.json").is_file():
+            raise HTTPException(404)
+        return path
+
+    @app.get("/api/scans/{job_id}")
+    def state(job_id: str):
+        if job_id in jobs:
+            return jobs[job_id].state()
+        r = json.loads((folder(job_id) / "report.json").read_text(encoding="utf-8"))
+        t = r["target"]
+        n = r["file_stats"]["analyzed"]
+        m = r["chunk_stats"]["total"]
+        from datetime import datetime
+
+        elapsed = (
+            datetime.fromisoformat(r["finished_at"])
+            - datetime.fromisoformat(r["started_at"])
+        ).total_seconds()
+        return dict(
+            job_id=job_id,
+            status="completed",
+            target=t.get("url") or t.get("path"),
+            mode=r["mode"],
+            source_type=t["source_type"],
+            error=None,
+            cleanup_error=None,
+            progress=dict(
+                files_total=n,
+                files_done=n,
+                chunks_total=m,
+                chunks_done=m,
+                current_file=None,
+                errors=len(r["errors"]),
+                elapsed_seconds=elapsed,
+            ),
+        )
+
+    @app.post("/api/scans/{job_id}/cancel")
+    def cancel(job_id: str):
+        return jobs[job_id].cancel() if job_id in jobs else state(job_id)
+
+    @app.get("/api/scans/{job_id}/report")
+    def report(job_id: str):
+        return FileResponse(
+            folder(job_id) / "report.json", media_type="application/json"
+        )
+
+    @app.get("/api/scans/{job_id}/export")
+    def export(job_id: str, format: str):
+        if format not in ("json", "md"):
+            raise HTTPException(400)
+        name = "report." + format
+        return FileResponse(folder(job_id) / name, filename=name)
+
+    return app

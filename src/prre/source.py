@@ -1,0 +1,329 @@
+import os, re, stat, subprocess, time
+from fnmatch import fnmatchcase
+from pathlib import Path
+from types import SimpleNamespace
+import yaml
+
+BLOCK = ".git .env .env.* broker_secrets.json *.pem *.key *.p12 *.pfx *.keystore *.jks id_rsa* id_dsa* id_ecdsa* id_ed25519* credentials.json service-account*.json secrets.* .npmrc .pypirc .netrc .git-credentials *.crt *.cer *.der .ssh .aws".split()
+IGNORE = set(
+    "node_modules venv .venv env __pycache__ dist build site-packages vendor .tox .mypy_cache .pytest_cache coverage .next".split()
+)
+BINARY = set(
+    "png jpg jpeg gif bmp tiff webp ico avif heic mp4 mov wav mp3 ogg webm flac avi mkv woff woff2 ttf otf eot zip tar gz bz2 xz rar 7z tgz zst jar exe dll so dylib bin class pyc wasm db sqlite sqlite3 mdb pdf".split()
+)
+
+
+def sensitive(name, extra=()):
+    return any(
+        fnmatchcase(name.casefold().rstrip(" ."), p.casefold())
+        for p in [*BLOCK, *extra]
+    )
+
+
+def protected(path, extra=()):
+    return any(sensitive(n, extra) for n in Path(path).parts)
+
+
+def config(file=None, **opts):
+    d = yaml.safe_load(
+        Path(__file__).with_name("defaults.yaml").read_text(encoding="utf-8")
+    )
+    llm = d.pop("llm")
+    if file:
+        if protected(file) or protected(Path(file).resolve()):
+            raise ValueError("設定檔受保護")
+        user = yaml.safe_load(Path(file).read_text(encoding="utf-8")) or {}
+        llm.update(user.pop("llm", {}))
+        d.update(user)
+    d.update(llm)
+    d.update({k: v for k, v in opts.items() if v is not None})
+    d["data_root"] = Path(os.getenv("PRRE_DATA_ROOT") or d["data_root"]).resolve()
+    c = SimpleNamespace(**d)
+    if not isinstance(c.sensitive_patterns, list) or not all(
+        isinstance(v, str) for v in c.sensitive_patterns
+    ):
+        raise ValueError("敏感檔樣式必須為字串清單")
+    if any((c.data_root / n).is_symlink() for n in ("tmp", "scans")):
+        raise ValueError("資料子目錄不可使用符號連結")
+    if (
+        protected(c.data_root)
+        or not re.fullmatch(
+            r"http://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?/?", c.endpoint
+        )
+        or not re.fullmatch(r"[\w.-]+(?::[\w.-]+)?", c.model)
+        or re.search("cloud|remote", c.model, re.I)
+    ):
+        raise ValueError("只允許本機模型及 loopback 端點")
+    for k, v in d.items():
+        if k not in ("data_root", "endpoint", "model", "sensitive_patterns"):
+            if (
+                not isinstance(v, (float, int) if k.endswith("_seconds") else int)
+                or not (0 <= v < 1e12)
+                or (
+                    not v
+                    and k
+                    not in ("chunk_retries", "chunk_overlap_lines", "hotspot_top_n")
+                )
+            ):
+                raise ValueError("設定值無效 " + k)
+    return c
+
+
+def validate(kind, target, c):
+    if kind == "github":
+        if ".." in target or not re.fullmatch(
+            r"https://github\.com/[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?/(?!\.git/?$)(?!\./?$)[a-zA-Z0-9_.-]+/?",
+            target,
+        ):
+            raise ValueError("公開 GitHub 網址格式錯誤")
+        return target.rstrip("/").removesuffix(".git")
+    p = Path(target).resolve()
+    if (
+        kind != "local"
+        or not target.strip()
+        or protected(p, c.sensitive_patterns)
+        or not p.is_dir()
+        or c.data_root.is_relative_to(p)
+    ):
+        raise ValueError("請指定有效資料夾，資料根目錄須位於專案之外")
+    return str(p)
+
+
+def chunks(text, limit, overlap):
+    lines = text.splitlines(True)
+    i = 0
+    while i < len(lines):
+        if len(lines[i]) > limit:
+            for off in range(0, len(lines[i]), limit):
+                yield i + 1, i + 1, lines[i][off : off + limit]
+            i += 1
+            continue
+        j = i
+        size = 0
+        while j < len(lines) and size + len(lines[j]) <= limit:
+            size += len(lines[j])
+            j += 1
+        yield i + 1, j, "".join(lines[i:j])
+        if j == len(lines):
+            break
+        k = j
+        size = len(lines[j])
+        while k > max(i + 1, j - overlap) and size + len(lines[k - 1]) <= limit:
+            k -= 1
+            size += len(lines[k])
+        i = k
+
+
+def reason(name, c, directory=False, link=False):
+    n = name.lower()
+    if sensitive(n, c.sensitive_patterns):
+        return "sensitive"
+    if link:
+        return "symlink"
+    if directory:
+        return "ignored_dir" if n in IGNORE else None
+    if n.split(".")[-1] in BINARY and "." in n:
+        return "binary"
+
+
+def inventory(root, c, check):
+    files = {}
+    skips = []
+
+    def visit(folder):
+        for p in sorted(folder.iterdir()):
+            check()
+            key = p.relative_to(root).as_posix()
+            try:
+                s = p.lstat()
+                directory = stat.S_ISDIR(s.st_mode)
+                why = reason(
+                    p.name,
+                    c,
+                    directory,
+                    p.is_symlink() or getattr(p, "is_junction", lambda: False)(),
+                )
+                if not why and directory:
+                    visit(p)
+                    continue
+                if not why:
+                    n = p.name.lower()
+                    if not stat.S_ISREG(s.st_mode) or s.st_nlink > 1:
+                        why = "symlink"
+                    elif s.st_size > c.max_file_bytes:
+                        why = "too_large"
+                    elif s.st_size > c.lockfile_bytes and (
+                        n.endswith(".lock")
+                        or n
+                        in (
+                            "package-lock.json",
+                            "pnpm-lock.yaml",
+                            "composer.lock",
+                            "npm-shrinkwrap.json",
+                        )
+                    ):
+                        why = "lockfile"
+                    else:
+                        raw = p.read_bytes()
+                        if b"\0" in raw[:8192]:
+                            why = "binary"
+                        elif len(raw) > c.minified_bytes and (
+                            n.endswith((".min.js", ".min.css", ".map"))
+                            or raw.count(b"\n") <= 4
+                        ):
+                            why = "minified"
+                        else:
+                            files[key] = raw.decode("utf-8", errors="replace")
+                            continue
+            except OSError:
+                why = "unreadable"
+            skips.append(dict(path=key, reason=why))
+
+    visit(root)
+    return dict(sorted(files.items())), sorted(skips, key=lambda x: x["path"])
+
+
+def git(root, *args, timeout=60, remote=False):
+    env = {
+        k: os.environ[k]
+        for k in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP")
+        if k in os.environ
+    }
+    env.update(
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_TERMINAL_PROMPT="0",
+        GIT_ALLOW_PROTOCOL="https" if remote else "",
+        GIT_NO_LAZY_FETCH="0" if remote else "1",
+        HOME=os.devnull,
+        GIT_LITERAL_PATHSPECS="1",
+    )
+    output = subprocess.check_output(
+        [
+            "git",
+            "-c",
+            "core.hooksPath=" + os.devnull,
+            "-c",
+            "http.followRedirects=false",
+            "-c",
+            "credential.helper=",
+            "-c",
+            "core.fsmonitor=false",
+            *args,
+        ],
+        cwd=root,
+        env=env,
+        timeout=timeout,
+        stderr=subprocess.DEVNULL,
+    )
+    return output if args[0] == "cat-file" else output.decode("utf-8", "replace")
+
+
+def clone(url, root, c, check):
+    root.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + c.clone_timeout_seconds
+
+    def remaining():
+        check()
+        t = deadline - time.monotonic()
+        if t <= 0:
+            raise TimeoutError()
+        return t
+
+    git(
+        root.parent,
+        "clone",
+        "--depth",
+        str(c.git_depth),
+        "--no-checkout",
+        "--filter=blob:none",
+        url,
+        str(root),
+        remote=True,
+        timeout=remaining(),
+    )
+
+    def budget():
+        if sum(p.lstat().st_size for p in root.rglob("*")) > c.max_clone_bytes:
+            raise ValueError("clone 超過大小上限")
+
+    budget()
+    # Only materialize eligible regular files. Represent skipped names without fetching their blobs.
+    written = 0
+    for entry in git(root, "ls-tree", "-rz", "HEAD", timeout=remaining()).split("\0"):
+        if not entry:
+            continue
+        meta, name = entry.split("\t", 1)
+        mode, _, oid = meta.split()
+        p = root / name
+        if (
+            "\\" in name
+            or ":" in name
+            or not p.resolve().is_relative_to(root)
+            or ".git" in name.lower().split("/")
+        ):
+            raise ValueError("路徑無效")
+        for parent in p.relative_to(root).parts[:-1]:
+            if reason(parent, c, True):
+                break
+        else:
+            if mode.startswith("100") and not reason(p.name, c):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                data = git(
+                    root, "cat-file", "blob", oid, remote=True, timeout=remaining()
+                )
+                written += len(data)
+                if written > c.max_clone_bytes:
+                    raise ValueError("clone 超過大小上限")
+                p.write_bytes(data)
+                continue
+        yield name, mode
+    budget()
+
+
+def history(root, files, c, check, remote=False):
+    empty = dict(available=False, shallow=False, note="無 Git 歷史", files=[])
+    if not (root / ".git").exists() or (root / ".git").is_symlink():
+        return None, empty
+    try:
+        commit = git(root, "rev-parse", "HEAD").strip()
+        shallow = git(root, "rev-parse", "--is-shallow-repository").strip() == "true"
+        rows = []
+        for name in files:
+            check()
+            data = git(
+                root,
+                "log",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--format=@%cI %s",
+                "--numstat",
+                "--",
+                name,
+                remote=remote,
+            )
+            headers = [l[1:] for l in data.splitlines() if l.startswith("@")]
+            counts = re.findall(r"^(\d+)\t(\d+)\t", data, re.M)
+            if headers:
+                rows.append(
+                    dict(
+                        file=name,
+                        commits=len(headers),
+                        last_changed=max(h.split()[0] for h in headers),
+                        added=sum(int(a) for a, b in counts),
+                        deleted=sum(int(b) for a, b in counts),
+                        reverts=sum(
+                            h.partition(" ")[2].startswith("Revert") for h in headers
+                        ),
+                    )
+                )
+        rows.sort(key=lambda r: -r["commits"])
+        return commit, dict(
+            available=True,
+            shallow=shallow,
+            note="Git 歷史不完整（shallow）" if shallow else "Git 修改統計",
+            files=rows[: c.hotspot_top_n],
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None, empty
