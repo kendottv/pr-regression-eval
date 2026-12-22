@@ -24,6 +24,9 @@ def main():
     serve.add_argument("--port", type=int, default=8000)
     scan.add_argument("target")
     scan.add_argument("--model")
+    scan.add_argument(
+        "--agent-model", action="append", default=[], metavar="ROLE=MODEL"
+    )
     scan.add_argument("--endpoint")
     scan.add_argument("--chunk-timeout", type=float)
     scan.add_argument("--num-ctx", type=int)
@@ -40,6 +43,7 @@ def main():
         c = config(
             a.config,
             model=a.model,
+            agent_models=a.agent_model,
             endpoint=a.endpoint,
             chunk_timeout_seconds=a.chunk_timeout,
             num_ctx=a.num_ctx,
@@ -82,6 +86,8 @@ def main():
             "錯誤",
             len(r["errors"]),
             r["severity_counts"],
+            r["adjudication_summary"],
+            r["agent_stats"],
         )
     except (ValueError, OSError, RuntimeError) as e:
         parser.error(str(e))

@@ -5,7 +5,8 @@ from pathlib import Path
 from collections import Counter
 import httpx
 from .source import validate, clone, inventory, chunks, history, reason
-from .report import clean, analyze, model_info, summarize, markdown
+from .agents import Review
+from .report import clean, model_info, summarize, markdown
 
 
 def _retry_readonly(function, path, error):
@@ -55,6 +56,11 @@ class Job:
         self.status = "queued"
         self.error = self.cleanup_error = None
         self.p = dict(
+            stage="queued",
+            current_agent=None,
+            agent_steps_total=0,
+            agent_steps_done=0,
+            failed_agents=[],
             files_total=0,
             files_done=0,
             chunks_total=0,
@@ -69,7 +75,7 @@ class Job:
                 job_id=self.id,
                 status=self.status,
                 source_type=self.kind,
-                target=self.target,
+                target=clean(self.target),
                 mode=self.mode,
                 error=self.error,
                 cleanup_error=self.cleanup_error,
@@ -85,6 +91,7 @@ class Job:
         with self.lock:
             if not self.end:
                 self.status = "cancelled"
+                self.p.update(stage="cancelled", current_agent=None)
                 self.end = time.monotonic()
             return self.state()
 
@@ -94,6 +101,7 @@ class Job:
                 raise Cancelled()
             if status:
                 self.status = status
+                self.p["stage"] = status
 
     def run(self, notify=lambda p: None):
         c = self.c
@@ -133,14 +141,13 @@ class Job:
                 files_total=len(files),
                 chunks_total=sum(1 for text in files.values() for _ in split(text)),
             )
-            errors = []
-            findings = []
+
             self.check("scanning")
             with httpx.Client(
                 base_url=c.endpoint,
                 trust_env=False,
                 follow_redirects=False,
-                timeout=c.chunk_timeout_seconds,
+                timeout=getattr(c, "agent_timeout_seconds", c.chunk_timeout_seconds),
             ) as session:
                 client = session if self.mode == "ollama" else None
                 model = (
@@ -148,19 +155,19 @@ class Job:
                     if client
                     else dict(name="mock", version="mock")
                 )
+                review = Review(self, client, files)
+                p["agent_steps_total"] = sum(
+                    len(review.dispatch[name])
+                    for name, text in files.items()
+                    for _ in split(text)
+                )
                 for name, text in files.items():
                     self.check()
-                    p["current_file"] = name
+                    p["current_file"] = clean(name)
                     for i, (a, b, body) in enumerate(split(text), 1):
                         self.check()
-                        rows, err = analyze(client, c, name, body, a, b, i, self.check)
-                        findings.extend(rows)
-                        if err:
-                            errors.append(
-                                dict(file=name, start_line=a, end_line=b, reason=err)
-                            )
+                        review.chunk(name, body, a, b, i)
                         p["chunks_done"] += 1
-                        p["errors"] = len(errors)
                     p["files_done"] += 1
                     notify(p)
             self.check("summarizing")
@@ -174,7 +181,7 @@ class Job:
             target["url" if remote else "path"] = self.target
             total = p["chunks_total"]
             report = dict(
-                schema_version=2,
+                schema_version=3,
                 job_id=self.id,
                 target=target,
                 mode=self.mode,
@@ -187,13 +194,27 @@ class Job:
                     skipped_by_reason=Counter(x["reason"] for x in skipped),
                 ),
                 chunk_stats=dict(
-                    total=total, succeeded=total - len(errors), failed=len(errors)
+                    total=total,
+                    succeeded=total - review.failed_chunks,
+                    failed=review.failed_chunks,
                 ),
-                findings=findings,
+                findings=review.findings,
+                rejected_findings=review.rejected,
+                agent_stats=review.stats,
+                agent_models=review.models,
+                dispatch={clean(k): v for k, v in review.dispatch.items()},
+                adjudication_summary=review.summary,
                 git_hotspots=hot,
                 skipped=skipped,
-                errors=errors,
+                errors=review.errors,
             )
+            for item in skipped:
+                item["path"] = clean(item["path"])
+            for item in hot["files"]:
+                item["file"] = clean(item["file"])
+            for key, value in target.items():
+                if isinstance(value, str):
+                    target[key] = clean(value)
             summarize(report)
             tmp = self.folder.with_suffix(".pending")
             self.check()
@@ -219,7 +240,7 @@ class Job:
         except FileNotFoundError:
             self.error = "找不到 Git 或來源路徑"
         except (ValueError, RuntimeError) as e:
-            self.error = str(e)
+            self.error = clean(str(e))
         except Exception:
             self.error = "無法讀取專案或寫入報告"
         finally:
@@ -232,3 +253,4 @@ class Job:
                 self.end = time.monotonic()
                 if self.status != "cancelled":
                     self.status = "failed" if self.error else "completed"
+                self.p.update(stage=self.status, current_agent=None)

@@ -226,6 +226,15 @@ def fake(cfg):
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append(data)
             prompt = data["prompt"]
+            role = prompt.splitlines()[0].removeprefix("role=")
+            if role == "adjudicator":
+                decision = dict(
+                    verdict="confirmed", final_severity="high", rationale="符合證據"
+                )
+                return self.send(dict(response=json.dumps(decision)))
+            expected = "security" if "DEFENSIVE_SAMPLE" in prompt else "quality"
+            if role != expected:
+                return self.send(dict(response=json.dumps(dict(findings=[]))))
             if prompt.endswith("1: print(42)"):
                 return self.send(dict(response=json.dumps(dict(findings=[]))))
             if "DELAY" in prompt:
@@ -370,7 +379,11 @@ def test_ollama_retry(cfg, project, fake):
     url = submit(client, project, "ollama")
     wait(client, url)
     r = timed(client, url + "/report").json()
-    assert len(fake) == 5 and len(r["errors"]) == 2 and len(r["findings"]) == 1
+    # The original quality reviewer still makes five attempts. The other
+    # specialists add five calls and one candidate receives a decision.
+    assert len(fake) == 11
+    quality_calls = [x for x in fake if x["prompt"].startswith("role=quality\n")]
+    assert len(quality_calls) == 5 and len(r["errors"]) == 2 and len(r["findings"]) == 1
     assert r["model"]["version"] == "v1" and len(r["findings"][0]["evidence"]) == 300
     assert "&lt;script&gt;" in timed(client, url + "/export?format=md").text
     assert timed(client, url + "/export?format=json").json() == r

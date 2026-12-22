@@ -1,6 +1,13 @@
 const $ = (s) => document.querySelector(s),
   root = document.documentElement;
 const labels = {
+  adjudicator: "裁決複核",
+  specialists: "專家審查",
+  adjudication: "逐筆裁決",
+  confirmed: "確認",
+  downgraded: "降級",
+  rejected_false_positive: "誤報",
+  unreviewed: "未複核",
   queued: "排隊中",
   cloning: "複製中",
   filtering: "過濾中",
@@ -47,6 +54,87 @@ function add(parent, tag, text, icon = false) {
   parent.append(n);
   return n;
 }
+function flow(p = {}, status) {
+  for (const box of document.querySelectorAll("[data-role]")) {
+    const role = box.dataset.role;
+    const state = p.failed_agents?.includes(role)
+      ? "error"
+      : role === p.current_agent
+        ? "active"
+        : status === "completed" || p.stage === "summarizing"
+          ? "done"
+          : "waiting";
+    box.dataset.state = state;
+    box.querySelector("small").textContent = {
+      error: "錯誤",
+      active: "進行中",
+      done: "完成",
+      waiting: "等待",
+    }[state];
+  }
+}
+function outcome(f) {
+  return f.adjudication.verdict || "unreviewed";
+}
+function overview(r) {
+  const chart = $("#distribution"),
+    rect = chart.querySelector("rect").cloneNode();
+  chart.replaceChildren(rect);
+  rect.setAttribute("width", 0);
+  let offset = 0;
+  $("#counts").replaceChildren();
+  for (const [key, count] of Object.entries(r.severity_counts)) {
+    const card = add($("#counts"), "div", "");
+    const badge = add(card, "span", labels[key]);
+    badge.className = "severity";
+    badge.style.background = "var(--sev-" + key + ")";
+    add(card, "b", count);
+    const bar = rect.cloneNode(),
+      width = (count * 100) / (r.findings.length || 1);
+    bar.setAttribute("x", offset);
+    bar.setAttribute("width", width);
+    bar.style.fill = "var(--sev-" + key + ")";
+    chart.append(bar);
+    offset += width;
+  }
+  chart.setAttribute(
+    "aria-label",
+    Object.entries(r.severity_counts)
+      .map(([k, v]) => labels[k] + " " + v)
+      .join("，"),
+  );
+  $("#stats").replaceChildren();
+  const all = [...r.findings, ...r.rejected_findings].filter(
+    (f) => f.specialist_agent,
+  );
+  for (const [role, stats] of Object.entries(r.agent_stats)) {
+    const group = add($("#stats"), "div", "");
+    add(group, "strong", labels[role]);
+    add(group, "small", r.agent_models[role]);
+    const rows = all.filter(
+      (f) => role === "adjudicator" || f.specialist_agent === role,
+    );
+    add(
+      group,
+      "p",
+      (role === "adjudicator" ? "收到 " : "提出 ") +
+        stats.candidates +
+        " / 失敗 " +
+        stats.failed,
+    );
+    for (const key of [
+      "confirmed",
+      "downgraded",
+      "rejected_false_positive",
+      "unreviewed",
+    ])
+      add(
+        group,
+        "div",
+        labels[key] + "　" + rows.filter((f) => outcome(f) === key).length,
+      );
+  }
+}
 function render(r, url) {
   $("article").hidden = false;
   $("#meta").textContent = [
@@ -60,14 +148,16 @@ function render(r, url) {
   for (const ext of ["json", "md"])
     add($("nav"), "a", "匯出 " + ext.toUpperCase(), true).href =
       url + "/export?format=" + ext;
-  $("#counts").replaceChildren();
-  for (const [key, count] of Object.entries(r.severity_counts))
-    add(add($("#counts"), "div", labels[key], true), "b", count);
+  overview(r);
+  $("#rejected").checked = false;
+  $("#rejected").onchange = filter;
   function filter() {
     const groups = new Map(),
       list = $("#list");
     list.replaceChildren();
-    for (const f of r.findings) {
+    for (const f of $("#rejected").checked
+      ? [...r.findings, ...r.rejected_findings]
+      : r.findings) {
       if (
         ["severity", "category"].some(
           (k) => $("#" + k).value && $("#" + k).value !== f[k],
@@ -82,21 +172,38 @@ function render(r, url) {
       add(list, "h3", file);
       for (const f of items) {
         const range = "第 " + f.start_line + " 至 " + f.end_line + " 行";
-        const button = add(
-          list,
-          "button",
-          [labels[f.severity], labels[f.category], range, f.title].join(" / "),
-          true,
-        );
-        const detail = add(
-          list,
-          "pre",
-          [file, range, "證據", f.evidence, "修正建議", f.remediation].join(
-            "\n",
-          ),
-        );
-        detail.hidden = true;
-        button.onclick = () => (detail.hidden = !detail.hidden);
+        const detail = add(list, "details", "");
+        const heading = add(detail, "summary", "", true);
+        const severity = add(heading, "span", labels[f.severity]);
+        severity.className = "severity";
+        severity.style.background = "var(--sev-" + f.severity + ")";
+        add(heading, "span", labels[f.category]).className = "expert";
+        if (f.adjudication) {
+          const key = outcome(f);
+          add(heading, "span", labels[key]).className = key;
+          add(
+            detail,
+            "p",
+            "專家 " +
+              labels[f.specialist_agent] +
+              " / 原嚴重度 " +
+              labels[f.specialist_severity],
+          );
+        }
+        heading.append(range + "　" + f.title);
+        add(detail, "pre", "證據　" + f.evidence);
+        add(detail, "p", "修正建議　" + f.remediation);
+        if (f.adjudication)
+          add(
+            detail,
+            "p",
+            "裁決　" +
+              labels[outcome(f)] +
+              " / 最終嚴重度 " +
+              labels[f.severity] +
+              "　" +
+              f.adjudication.rationale,
+          );
       }
     }
   }
@@ -135,7 +242,15 @@ function render(r, url) {
       "錯誤清單",
       r.errors.map(
         (x) =>
-          x.file + " " + x.start_line + "–" + x.end_line + " / " + x.reason,
+          (labels[x.agent] || "") +
+          " " +
+          x.file +
+          " " +
+          x.start_line +
+          "–" +
+          x.end_line +
+          " / " +
+          x.reason,
       ),
     ],
   ]) {
@@ -151,17 +266,56 @@ async function request(url, opts) {
   if (!res.ok) throw Error(data.error || "請求失敗");
   return data;
 }
+const target = $("#target");
+let original, displayed;
+function normalize() {
+  if ($("#source").value !== "local") return target.value;
+  if (target.value !== displayed) {
+    original = target.value;
+    let path = original.trim();
+    if (
+      path.length >= 2 &&
+      ["'", '"'].includes(path[0]) &&
+      path[0] === path.at(-1)
+    )
+      path = path.slice(1, -1).trim();
+    displayed = target.value = path;
+  }
+  // Keep nested quotes intact across paste, blur, submit and server validation.
+  return displayed.length >= 2 &&
+    ["'", '"'].includes(displayed[0]) &&
+    displayed.at(-1) === displayed[0]
+    ? original
+    : displayed;
+}
+target.addEventListener("input", () => {
+  displayed = undefined;
+});
+target.addEventListener("paste", (event) => {
+  if ($("#source").value !== "local") return;
+  event.preventDefault();
+  target.setRangeText(
+    event.clipboardData.getData("text/plain"),
+    target.selectionStart,
+    target.selectionEnd,
+    "end",
+  );
+  displayed = undefined;
+  normalize();
+});
+target.addEventListener("blur", normalize);
 $("form").onsubmit = async (event) => {
   event.preventDefault();
   const status = $("#status"),
     cancel = $("#cancel");
   $("#start").disabled = true;
   $("article").hidden = true;
+  flow();
   status.textContent = "建立工作中";
   $("progress").value = 0;
   try {
     const body = {
-      target: $("#target").value,
+      target: normalize(),
       source_type: $("#source").value,
       mode: $("#mode").value || undefined,
     };
@@ -179,7 +333,11 @@ $("form").onsubmit = async (event) => {
     while (true) {
       const s = await request(url),
         p = s.progress;
+      flow(p, s.status);
       status.textContent = [
+        labels[p.stage] !== labels[s.status] && labels[p.stage],
+        labels[p.current_agent],
+        "代理人步驟 " + p.agent_steps_done + "/" + p.agent_steps_total,
         labels[s.status],
         "檔案 " + p.files_done + "/" + p.files_total,
         "分塊 " + p.chunks_done + "/" + p.chunks_total,

@@ -26,6 +26,8 @@ def create_app(c, mode="ollama"):
     @app.post("/api/scans", status_code=202)
     def start(body: dict):
         try:
+            if body.keys() - {"source_type", "target", "mode"}:
+                raise ValueError("不支援的欄位")
             selected = body.get("mode", mode)
             if selected not in ("ollama", "mock") or not isinstance(
                 body.get("target"), str
@@ -58,6 +60,7 @@ def create_app(c, mode="ollama"):
         m = r["chunk_stats"]["total"]
         from datetime import datetime
 
+        steps = sum(x["calls"] for x in r.get("agent_stats", {}).values())
         elapsed = (
             datetime.fromisoformat(r["finished_at"])
             - datetime.fromisoformat(r["started_at"])
@@ -71,6 +74,10 @@ def create_app(c, mode="ollama"):
             error=None,
             cleanup_error=None,
             progress=dict(
+                stage="completed",
+                current_agent=None,
+                agent_steps_total=steps,
+                agent_steps_done=steps,
                 files_total=n,
                 files_done=n,
                 chunks_total=m,

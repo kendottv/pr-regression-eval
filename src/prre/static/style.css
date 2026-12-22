@@ -1,21 +1,31 @@
+:root {
+  --black: #000000;
+  --white: #FFFFFF;
+  --lime: #C6FF00;
+  --sev-critical: #ff7789;
+  --sev-high: #ffab67;
+  --sev-medium: #ffdb70;
+  --sev-low: #70dccd;
+  --sev-info: #92bbff;
+}
 :root[data-theme="light"] {
-  --base: #f2f5f9;
-  --panel: white;
-  --ink: #182942;
-  --dim: #52647b;
-  --edge: #dce3ec;
-  --accent: #126c60;
-  --on: white;
+  --base: var(--white);
+  --ink: var(--black);
+  --panel: #00000005;
+  --inner: #0000000a;
+  --dim: #000000ba;
+  --edge: #00000029;
+  --shadow: 0 12px 32px #0000000d, 0 2px 4px #0000000a;
   color-scheme: light;
 }
 :root[data-theme="dark"] {
-  --base: #101722;
-  --panel: #192332;
-  --ink: #eff6ff;
-  --dim: #b4c4d6;
-  --edge: #36465b;
-  --accent: #6ee1c6;
-  --on: #10251d;
+  --base: var(--black);
+  --ink: var(--white);
+  --panel: #ffffff0d;
+  --inner: #ffffff14;
+  --dim: #ffffffc9;
+  --edge: #ffffff33;
+  --shadow: 0 12px 32px #ffffff08, inset 0 1px #ffffff14;
   color-scheme: dark;
 }
 [data-theme="dark"] .sun,
@@ -119,11 +129,11 @@ a {
 }
 button:hover,
 a:hover {
-  border-color: var(--accent);
+  border-color: var(--lime);
 }
 #start {
-  background: var(--accent);
-  color: var(--on);
+  background: var(--lime);
+  color: var(--black);
 }
 button:disabled {
   opacity: 0.55;
@@ -140,7 +150,7 @@ svg {
 progress {
   width: 100%;
   height: 10px;
-  accent-color: var(--accent);
+  accent-color: var(--lime);
 }
 #counts div {
   flex: 1;
@@ -149,20 +159,179 @@ progress {
 b {
   display: block;
   font-size: 26px;
-  color: var(--accent);
+  color: var(--ink);
 }
 h3 {
   margin: 24px 0 8px;
 }
-section button {
+h1 {
+  font-size: clamp(2rem, 5vw, 4rem);
+  letter-spacing: -0.04em;
+  line-height: 1.25;
+}
+small {
   display: block;
-  text-align: left;
+  color: var(--dim);
+  letter-spacing: 0.05em;
+}
+form,
+section {
+  box-shadow: var(--shadow);
+  margin: 24px 0;
+}
+form > *,
+.bar > *,
+#counts > * {
+  min-width: 0;
+  max-width: 100%;
+}
+input,
+select,
+option {
+  background: var(--base);
+  color: var(--ink);
+}
+button,
+a {
+  transition:
+    background 0.18s,
+    border-color 0.18s;
+}
+#start,
+a:hover {
+  background: var(--lime);
+  color: var(--black);
+  font-weight: 700;
+}
+:focus-visible {
+  outline: 3px solid var(--lime);
+  box-shadow: 0 0 0 5px var(--ink);
+}
+#flow,
+#stats,
+.overview {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 20px 0;
+}
+#flow div,
+#stats > div,
+details,
+pre,
+#counts div {
+  background: var(--inner);
+  border: 1px solid var(--edge);
+  padding: 16px;
+  border-radius: 12px;
+}
+#flow small {
+  margin-top: 12px;
+  color: inherit;
+}
+#flow [data-state="active"] {
+  background: var(--lime);
+  border-color: var(--lime);
+  color: var(--black);
+}
+#flow [data-state="done"],
+.confirmed {
+  background: var(--ink);
+  color: var(--base);
+}
+#flow [data-state="error"] {
+  border: 3px double var(--ink);
+  font-weight: bold;
+}
+.overview {
+  grid-template-columns: 2fr 1fr;
+  align-items: center;
+  gap: 24px;
+}
+#distribution {
   width: 100%;
-  margin: 6px 0;
+  height: auto;
+  stroke: none;
+  background: var(--inner);
+  border-radius: 5px;
+}
+#rejected {
+  display: inline;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  vertical-align: middle;
+  margin: 16px 8px 16px 0;
+  accent-color: var(--lime);
+}
+details {
+  margin: 10px 0;
+}
+summary {
+  list-style: none;
+  cursor: pointer;
+  font-weight: 600;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+#counts .severity,
+summary span {
+  display: inline-block;
+  margin: 3px 8px 3px 0;
+  padding: 2px 10px;
+  border-radius: 20px;
+  font-size: 0.85rem;
+}
+.severity {
+  color: var(--black);
+}
+.expert {
+  border-radius: 4px;
+  background: var(--inner);
+}
+.downgraded {
+  border: 1px solid;
+}
+.rejected_false_positive {
+  border: 3px double;
+}
+.unreviewed {
+  border: 1px dashed;
 }
 pre {
   white-space: pre-wrap;
+  font:
+    0.95rem/1.7 ui-monospace,
+    monospace;
   background: var(--base);
-  padding: 16px;
-  font: inherit;
+  border-left: 4px solid var(--ink);
+}
+@media (max-width: 850px) {
+  .overview {
+    grid-template-columns: 1fr;
+  }
+  #flow,
+  #stats,
+  #counts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  form,
+  section,
+  #flow div {
+    padding: 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }

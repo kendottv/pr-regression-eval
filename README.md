@@ -1,8 +1,6 @@
-# 專案風險掃描器 v2
+# 專案風險掃描器 v4
 
 以本機 Ollama 進行防禦性程式碼審查，涵蓋資安防禦（security）、相依與設定（dependency_config）及程式品質（quality）。Git 修改熱點由版本歷史統計。模型只應提供防禦性修補建議，結果需人工複核。送出片段前及匯出證據前會將符合憑證樣式的內容替換為 [REDACTED]。
-
-mock 依副檔名產生固定的模擬發現。sample 中的 Python 示範資安防禦，YAML 與套件清單示範相依與設定，JS 與 TS 示範程式品質。模擬結果僅供展示篩選與統計。
 
 ## 快速開始
 
@@ -36,3 +34,28 @@ PowerShell 可用以下指令設定位置。
 POST /api/scans 接受 source_type（local 或 github）、target 及選填的 mode。取得 job_id 後以 GET /api/scans/{job_id} 輪詢。可 POST 至同一路徑下的 /cancel。取消後停止後續處理，執行中的 Git 或模型請求可能要等到返回或逾時才釋放資源。完成後 GET /report 或 /export?format=json 或 /export?format=md，皆接在工作路徑之後。重啟後仍可依編號讀取已完成的報告。
 
 舊版 pandas 評測與 Demo 的原始碼、設定及測試封存於 legacy/pr-regression-eval/，不由新 CLI 或預設測試執行。
+
+## 四角色審查
+
+掃描器先清理本機目標前後空白，去掉一對相同的外層單引號或雙引號，再清理空白。網頁貼上、離開欄位和送出時都會更新路徑。GitHub 網址不去引號。只接受公開倉庫，私人專案請使用本機資料夾。
+
+每個分塊按相對檔名分派，忽略大小寫。原始碼交給 security 和 quality，requirements*.txt、Dockerfile 與其變體、YAML、TOML、JSON、INI、CFG 交給 security 和 dependency_config。setup.py、文件和其他文字檔交給三位專家。各專家獨立審查後，adjudicator 用同一段編號內容逐筆複核。所有呼叫依序執行，不合併重複候選。大型專案可能需要較長時間。
+
+四角色預設共用 llm.model。可在 YAML 指定個別模型，例如：
+
+    agents:
+      security:
+        model: qwen2.5-coder:7b
+    agent_timeout_seconds: 90
+
+掃描指令可重複指定模型，例如：
+
+    prre scan sample --agent-model quality=qwen2.5-coder:7b --agent-model adjudicator=qwen2.5-coder:7b
+
+優先順序由高至低為 scan 的 --agent-model、環境變數、agents.<role>.model、共用模型（--model 或 llm.model），預設 qwen2.5-coder:7b。四個環境變數為 PRRE_AGENT_MODEL_SECURITY、PRRE_AGENT_MODEL_DEPENDENCY_CONFIG、PRRE_AGENT_MODEL_QUALITY、PRRE_AGENT_MODEL_ADJUDICATOR。serve 使用設定檔與環境變數。只可指定本機模型。agent_timeout_seconds 省略時沿用 chunk_timeout_seconds（預設 120 秒），每個步驟失敗依 chunk_retries 重試（預設一次）。
+
+進度的 stage 與 current_agent 顯示目前階段與角色。agent_steps_total 起初計入分派的專家，隨候選數增加裁決工作。agent_steps_done 計入已結束的步驟，每次重試仍屬同一步。任一角色失敗會留下錯誤，該分塊在 chunk_stats 只算失敗一次，其他角色繼續執行。
+
+JSON schema_version 為 3。dispatch 記錄分派，agent_models 與 agent_stats 記錄角色模型、邏輯呼叫數、成功、失敗和候選數。裁決角色的候選數為收到的筆數。adjudication_summary 統計確認、降級、誤報和未複核。裁決失敗保留專家原級並標示 unreviewed。主統計只計 findings，包含未複核及不經裁決的 Git 熱點。rejected_findings 另存誤報，可在網頁勾選「顯示已判定誤報」查看。展開項目可比較原判與裁決理由。Markdown 也保留這些資訊。
+
+mock 每個專家用首行產生一筆模擬候選，品質項降級，分派給相依專家的檔案中資安項判為誤報，其餘確認。此模式僅示範流程。模型可能受片段中的文字影響，也可能誤判，請人工核對證據。

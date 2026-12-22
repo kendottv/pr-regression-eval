@@ -28,9 +28,11 @@
       </button>
     </header>
     <main>
+      <small>本機審查工作台　/　04 代理人</small>
       <h1>掃描專案</h1>
       <p>
-        在本機審查資安防禦、相依與設定、程式品質，並整理 Git 修改熱點。請人工複核修補建議。
+        在本機審查資安防禦、相依與設定、程式品質，並整理 Git
+        修改熱點。請人工複核修補建議。
       </p>
       <form>
         <label
@@ -65,6 +67,28 @@
             <svg viewBox="0 0 24 24"><path d="M5 5h14v14H5z" /></svg>取消
           </button>
         </div>
+        <div id="flow" aria-label="代理人流程">
+          <div data-role="security">
+            <svg viewBox="0 0 24 24">
+              <path d="M12 2 3 6v6q0 5 9 10 9-5 9-10V6Z M8 12l3 3 5-6" /></svg
+            >資安防禦<small>等待</small>
+          </div>
+          <div data-role="dependency_config">
+            <svg viewBox="0 0 24 24">
+              <path d="M3 7l9-5 9 5v10l-9 5-9-5Z M3 7l9 5 9-5 M12 12v10" /></svg
+            >相依與設定<small>等待</small>
+          </div>
+          <div data-role="quality">
+            <svg viewBox="0 0 24 24">
+              <path d="M8 6l-6 6 6 6m8-12 6 6-6 6M14 3l-4 18" /></svg
+            >程式品質<small>等待</small>
+          </div>
+          <div data-role="adjudicator">
+            <svg viewBox="0 0 24 24">
+              <path d="M5 3h14v18H5Z M8 12l3 3 5-6" /></svg
+            >裁決複核<small>等待</small>
+          </div>
+        </div>
         <progress max="1" value="0"></progress>
       </section>
       <article hidden>
@@ -73,13 +97,31 @@
           <nav></nav>
         </div>
         <p id="meta"></p>
-        <div id="counts"></div>
+        <section class="overview">
+          <div id="counts"></div>
+          <div>
+            <h2>嚴重度分布</h2>
+            <svg
+              id="distribution"
+              viewBox="0 0 100 8"
+              role="img"
+              aria-label="嚴重度分布"
+            >
+              <rect y="0" height="8" />
+            </svg>
+          </div>
+        </section>
+        <section>
+          <h2>多代理人統計</h2>
+          <div id="stats"></div>
+        </section>
         <section>
           <div class="bar">
             <h2>檔案發現</h2>
             <select aria-label="類別" id="category"></select
             ><select aria-label="嚴重度" id="severity"></select>
           </div>
+          <label><input type="checkbox" id="rejected" />顯示已判定誤報</label>
           <div id="list"></div>
         </section>
         <div id="extra"></div>

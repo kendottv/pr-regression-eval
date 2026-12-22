@@ -16,3 +16,9 @@ git_depth: 200
 hotspot_top_n: 20
 max_concurrent_scans: 1
 sensitive_patterns: []
+# agent_timeout_seconds: 120  # Omit to inherit chunk_timeout_seconds
+agents:
+  security: {}
+  dependency_config: {}
+  quality: {}
+  adjudicator: {}
