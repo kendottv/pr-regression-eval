@@ -23,6 +23,9 @@ def main():
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
     scan.add_argument("target")
+    scan.add_argument("--scan-profile", choices=["full", "fast"])
+    scan.add_argument("--no-cache", action="store_true")
+    scan.add_argument("--workers", type=int, choices=range(1, 5))
     scan.add_argument("--model")
     scan.add_argument(
         "--agent-model", action="append", default=[], metavar="ROLE=MODEL"
@@ -43,11 +46,15 @@ def main():
         c = config(
             a.config,
             model=a.model,
+            scan_profile=a.scan_profile,
+            max_workers=a.workers,
             agent_models=a.agent_model,
             endpoint=a.endpoint,
             chunk_timeout_seconds=a.chunk_timeout,
             num_ctx=a.num_ctx,
         )
+        if a.no_cache:
+            c.cache_enabled = False
         kind = "github" if "://" in a.target or a.target.startswith("git@") else "local"
         j = Job(c, kind, a.target, a.mode)
         outputs = {"json": a.export_json, "md": a.export_md}

@@ -1,6 +1,8 @@
 """Sequential defensive review of a single numbered chunk at a time."""
 
 import json
+from .cache import key
+from .inference import generate, context_size
 from fnmatch import fnmatchcase
 from pathlib import PureWindowsPath
 
@@ -59,7 +61,7 @@ def mock(role, text, candidate):
                     title="離線樣本檢查",
                     start_line=1,
                     end_line=1,
-                    evidence=text.splitlines()[0] or "空行",
+                    evidence="離線模擬，未執行模型審查",
                     remediation=FOCUS[role],
                 )
             ]
@@ -152,7 +154,7 @@ class Review:
         self.rejected = []
         self.summary = dict.fromkeys(("candidates", *VERDICTS, "unreviewed"), 0)
 
-    def chunk(self, name, text, start, end, index):
+    def chunk(self, name, text, start, end, index, priority, roles):
         c = self.job.c
         p = self.job.p
         path = clean(name)
@@ -166,35 +168,73 @@ class Review:
             self.job.check()
             stats = self.stats[role]
             stats["calls"] += 1
-            p.update(
-                stage="adjudication" if candidate else "specialists", current_agent=role
+            with self.job.lock:
+                self.job.check()
+                p.update(
+                    stage="adjudication" if candidate else "specialists",
+                    current_agent=role,
+                    current_file=path,
+                )
+            instructions = JUDGE if candidate else FOCUS[role] + "\n" + SPECIALIST
+            prefix = "role=" + role + "\n" + RULES + instructions
+            prompt = (
+                prefix
+                + (
+                    json.dumps(candidate, ensure_ascii=False) + "\n"
+                    if candidate
+                    else ""
+                )
+                + source
             )
-            instructions = (
-                JUDGE + json.dumps(candidate, ensure_ascii=False) + "\n"
-                if candidate
-                else FOCUS[role] + "\n" + SPECIALIST
+            model = (
+                c.light_model
+                if c.model_tiering and priority == "low" and role == "quality"
+                else c.agent_models[role]
             )
-            prompt = "role=" + role + "\n" + RULES + instructions + source
+            options = dict(
+                temperature=0,
+                num_ctx=context_size(c, prompt),
+                num_predict=c.num_predict,
+            )
+            cache = self.job.cache
+            length = end - start + 1
+            if cache:
+                cache_key = key(
+                    c,
+                    self.job.hashes[name],
+                    index,
+                    role,
+                    model if self.client else "mock/" + model,
+                    prefix,
+                    candidate,
+                )
+                stored = cache.lookup(cache_key)
+                counters = self.job.metrics["cache_stats"]
+                if stored is not None:
+                    try:
+                        value = parse(json.loads(stored), role, candidate, length)
+                    except (ValueError, TypeError, KeyError, RecursionError):
+                        pass
+                    else:
+                        with self.job.lock:
+                            counters["hits"] += 1
+                            counters[
+                                "adjudicator_hits" if candidate else "specialist_hits"
+                            ] += 1
+                            p["agent_steps_done"] += 1
+                        stats["succeeded"] += 1
+                        return value
+                with self.job.lock:
+                    counters["misses"] += 1
             for _ in range(c.chunk_retries + 1):
                 self.job.check()
                 try:
-                    if self.client is None:
-                        result = mock(role, text, candidate)
-                    else:
-                        response = self.client.post(
-                            "/api/generate",
-                            json=dict(
-                                model=self.models[role],
-                                stream=False,
-                                format="json",
-                                options=dict(temperature=0, num_ctx=c.num_ctx),
-                                prompt=prompt,
-                            ),
-                        )
-                        result = json.loads(
-                            response.raise_for_status().json()["response"]
-                        )
-                    value = parse(result, role, candidate, end - start + 1)
+                    result = (
+                        mock(role, text, candidate)
+                        if self.client is None
+                        else generate(self.job, self.client, model, prompt, options)
+                    )
+                    value = parse(result, role, candidate, length)
                 except httpx.TimeoutException:
                     reason = "逾時"
                 except httpx.HTTPError:
@@ -202,6 +242,12 @@ class Review:
                 except (TypeError, ValueError, KeyError, RecursionError):
                     reason = "JSON 或結構錯誤"
                 else:
+                    if cache:
+                        cache.save(
+                            cache_key, value if candidate else dict(findings=value)
+                        )
+                        with self.job.lock:
+                            counters["writes"] += 1
                     stats["succeeded"] += 1
                     break
             else:
@@ -215,19 +261,27 @@ class Review:
                         agent=role,
                     )
                 )
-                p["errors"] = len(self.errors)
-                p["failed_agents"] = sorted({x["agent"] for x in self.errors})
+                with self.job.lock:
+                    p["errors"] += 1
+                    p["failed_agents"] = sorted(set(p["failed_agents"]) | {role})
                 value = None
-            p["agent_steps_done"] += 1
-            p["current_agent"] = None
+            with self.job.lock:
+                p["agent_steps_done"] += 1
+                p["current_agent"] = None
             return value
 
         candidates = []
-        for role in self.dispatch[name]:
+        for role in roles:
             rows = call(role) or []
             self.stats[role]["candidates"] += len(rows)
-            p["agent_steps_total"] += len(rows)
+            with self.job.lock:
+                p["agent_steps_total"] += len(rows)
             for row in rows:
+                # Derive mock evidence from the masked input after cache retrieval.
+                if self.client is None:
+                    row["evidence"] = clean((text.splitlines() or [""])[0] or "空行")[
+                        :300
+                    ]
                 row.update(file=path, chunk=index)
                 candidates.append(row)
         for row in candidates:

@@ -1,0 +1,141 @@
+"""Deterministic chunk planning and per-scan performance counters."""
+
+import ast
+import re
+from pathlib import Path
+from collections import Counter
+from .report import clean
+from .source import chunks
+from .agents import dispatch
+
+PRIORITIES = ("high", "normal", "low", "skip")
+SIGNALS = (
+    "eval(",
+    "exec(",
+    "pickle",
+    "yaml.load",
+    "subprocess",
+    "os.system",
+    "shell=true",
+    "innerhtml",
+    "document.write",
+    "verify=false",
+    "md5",
+    "sha1",
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "api_key",
+    "[redacted]",
+    "debug: true",
+    "0.0.0.0",
+    "chmod 777",
+)
+PATTERN = re.compile(
+    r"select [^\n]*\+|curl [^\n]*\|\s*(?:sudo\s+)?(?:[\w./-]*/)?(?:ba|z|k|da)?sh\b"
+)
+COMMENT = re.compile(r"\s+|(?:#|//|--)[^\n]*|/\*.*?\*/|<!--.*?-->", re.S)
+
+
+def classify(name, text, hot):
+    path = Path(name.lower())
+    if not text.strip():
+        return "skip", "empty"
+    trivial = False
+    if path.suffix in (".py", ".pyi"):
+        try:
+            nodes = ast.parse(text.strip()).body
+            trivial = not nodes or (
+                len(nodes) == 1
+                and isinstance(nodes[0], ast.Expr)
+                and isinstance(nodes[0].value, ast.Constant)
+                and isinstance(nodes[0].value.value, str)
+            )
+        except (SyntaxError, ValueError, RecursionError):
+            pass
+    offset = 0
+    while match := COMMENT.match(text, offset):
+        offset = match.end()
+    if trivial or offset == len(text):
+        return "skip", "trivial_init" if path.name == "__init__.py" else "comments_only"
+    lower = text.lower()
+    if any(x in lower for x in SIGNALS) or PATTERN.search(lower):
+        return "high", "risk_signal"
+    if hot:
+        return "high", "git_hotspot"
+    if path.suffix in (".md", ".rst", ".txt"):
+        return "low", "docs"
+    return "normal", "default"
+
+
+def plan(job, files, counts, hot):
+    c = job.c
+    work = []
+    stats = dict(
+        chunks_total=0,
+        by_priority=dict.fromkeys(PRIORITIES, 0),
+        chunks_skipped=0,
+        skip_reasons=Counter(),
+        specialist_calls_saved=0,
+        skipped_chunks=[],
+    )
+    job.metrics["triage_stats"] = stats
+    triage = job.metrics["triage"] = {}
+    for name, text in files.items():
+        roles = dispatch(name)
+        parts = chunks(text, c.chunk_max_chars, c.chunk_overlap_lines)
+        if not text and c.scan_profile == "fast":
+            # Only fast triage records an empty file as an explicit skip.
+            parts = [(1, 1, "")]
+        for i, (a, b, body) in enumerate(parts, 1):
+            job.check()
+            priority, reason = classify(name, body, name in hot)
+            triage[f"{clean(name)}#{i}"] = dict(priority=priority, reason=reason)
+            stats["by_priority"][priority] += 1
+            selected = roles
+            if c.scan_profile == "fast":
+                if priority == "skip":
+                    selected = []
+                    stats["chunks_skipped"] += 1
+                    stats["skip_reasons"][reason] += 1
+                    stats["skipped_chunks"].append(
+                        dict(file=clean(name), chunk=i, reason=reason)
+                    )
+                elif priority == "low":
+                    selected = (
+                        roles
+                        if roles == ["security", "dependency_config"]
+                        else ["security"]
+                    )
+            stats["specialist_calls_saved"] += len(roles) - len(selected)
+            work.append((priority, name, i, a, b, body, selected))
+    stats["chunks_total"] = len(work)
+    return sorted(
+        work, key=lambda w: (PRIORITIES.index(w[0]), -counts.get(w[1], 0), w[1], w[2])
+    )
+
+
+def metrics(c):
+    return dict(
+        scan_profile=c.scan_profile,
+        acceleration=dict(
+            cache_enabled=c.cache_enabled,
+            max_workers=c.max_workers,
+            model_tiering=dict(enabled=c.model_tiering, light_model=c.light_model),
+            dynamic_num_ctx=c.dynamic_num_ctx,
+            num_predict=c.num_predict,
+        ),
+        cache_stats=dict(
+            enabled=c.cache_enabled,
+            hits=0,
+            misses=0,
+            writes=0,
+            specialist_hits=0,
+            adjudicator_hits=0,
+        ),
+        inference_stats=dict(
+            num_ctx_distribution=Counter(), truncated_retries=0, models_used=Counter()
+        ),
+        timing=dict(llm_calls=0, llm_total_ms=0),
+    )

@@ -417,6 +417,7 @@ def test_api_cancel(cfg, project, fake):
 
 
 def test_api_cli(cfg, tmp_path):
+    cfg.cache_enabled = False
     client = TestClient(create_app(cfg, "mock"))
     timed(client, "/api/scans/unknown/report", 404)
     timed(client, "/api/scans/unknown", 404)
@@ -431,7 +432,15 @@ def test_api_cli(cfg, tmp_path):
     md = tmp_path / "report.md"
     assert (
         cli(
-            "scan", "sample", "--mode", "mock", "--export-json", out, "--export-md", md
+            "scan",
+            "sample",
+            "--mode",
+            "mock",
+            "--no-cache",
+            "--export-json",
+            out,
+            "--export-md",
+            md,
         ).returncode
         == 0
     )
@@ -440,7 +449,7 @@ def test_api_cli(cfg, tmp_path):
         md.read_bytes()
         == (cfg.data_root / "scans" / result["job_id"] / "report.md").read_bytes()
     )
-    for k in ["started_at", "finished_at", "job_id"]:
+    for k in ["started_at", "finished_at", "job_id", "timing"]:
         del result[k], r[k]
     assert all(
         result["category_counts"][k] > 0

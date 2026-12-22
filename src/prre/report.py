@@ -33,6 +33,19 @@ def model_info(client, c):
     raise ValueError("本機模型未安裝")
 
 
+def order_findings(rows):
+    rows.sort(
+        key=lambda r: (
+            LEVELS.index(r["severity"]),
+            r["file"],
+            r["start_line"],
+            r["chunk"] or 0,
+        )
+    )
+    for i, r in enumerate(rows, 1):
+        r["id"] = str(i)
+
+
 def summarize(report):
     rows = report["findings"]
     for item in report["git_hotspots"]["files"]:
@@ -52,9 +65,7 @@ def summarize(report):
                 adjudication=None,
             )
         )
-    rows.sort(key=lambda r: (LEVELS.index(r["severity"]), r["file"], r["start_line"]))
-    for i, r in enumerate(rows, 1):
-        r["id"] = str(i)
+    order_findings(rows)
     for key, values in [("severity", LEVELS), ("category", CATEGORIES)]:
         report[key + "_counts"] = {v: sum(r[key] == v for r in rows) for v in values}
 
@@ -167,4 +178,29 @@ def markdown(r):
     )
     table("略過清單", "路徑 原因", [x.values() for x in r["skipped"]])
     table("錯誤清單", "檔案 起行 迄行 原因 角色", [x.values() for x in r["errors"]])
+    if "acceleration" in r:
+        sections = [
+            ("acceleration", "加速設定"),
+            ("timing", "耗時與推論呼叫"),
+            ("triage_stats", "粗篩"),
+            ("cache_stats", "快取"),
+            ("inference_stats", "推論"),
+            ("finding_counts", "發現數量"),
+        ]
+        rows = [("掃描模式", "scan_profile", r["scan_profile"])]
+        for field, label in sections:
+            for key, value in r[field].items():
+                if key == "skipped_chunks":
+                    continue
+                if isinstance(value, dict):
+                    value = ", ".join(f"{k}={v}" for k, v in value.items()) or "無"
+                rows.append((label, field + "." + key, value))
+        table("加速與效能統計", "分類 欄位 數值", rows)
+        skipped = r["triage_stats"]["skipped_chunks"]
+        if skipped:
+            table(
+                "粗篩跳過明細",
+                "檔案 分塊 理由",
+                [(x["file"], x["chunk"], x["reason"]) for x in skipped],
+            )
     return "\n".join(out) + "\n"
