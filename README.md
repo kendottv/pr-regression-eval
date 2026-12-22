@@ -39,7 +39,7 @@ POST /api/scans 接受 source_type（local 或 github）、target 及選填的 m
 
 掃描器先清理本機目標前後空白，去掉一對相同的外層單引號或雙引號，再清理空白。網頁貼上、離開欄位和送出時都會更新路徑。GitHub 網址不去引號。只接受公開倉庫，私人專案請使用本機資料夾。
 
-每個分塊按相對檔名分派，忽略大小寫。原始碼交給 security 和 quality，requirements*.txt、Dockerfile 與其變體、YAML、TOML、JSON、INI、CFG 交給 security 和 dependency_config。setup.py、文件和其他文字檔交給三位專家。各專家獨立審查後，adjudicator 用同一段編號內容逐筆複核。同一分塊的呼叫依序執行，不合併重複候選。大型專案可能需要較長時間。
+每個分塊按相對檔名分派，忽略大小寫。原始碼交給 security 和 quality，requirements*.txt、Dockerfile 與其變體、YAML、TOML、JSON、INI、CFG 交給 security 和 dependency_config。setup.py、文件和其他文字檔交給三位專家。各專家獨立審查後，adjudicator 用同一段編號內容逐筆複核。同一分塊的專家可並行，裁決依序執行，不合併重複候選。大型專案可能需要較長時間。
 
 四角色預設共用 llm.model。可在 YAML 指定個別模型，例如：
 
@@ -56,7 +56,7 @@ POST /api/scans 接受 source_type（local 或 github）、target 及選填的 m
 
 進度的 stage 與 current_agent 顯示目前階段與角色。agent_steps_total 起初計入分派的專家，隨候選數增加裁決工作。agent_steps_done 計入已結束的步驟，每次重試仍屬同一步。任一角色失敗會留下錯誤，該分塊在 chunk_stats 只算失敗一次，其他角色繼續執行。
 
-JSON schema_version 為 4。dispatch 記錄分派，agent_models 與 agent_stats 記錄角色模型、邏輯呼叫數、成功、失敗和候選數。裁決角色的候選數為收到的筆數。adjudication_summary 統計確認、降級、誤報和未複核。裁決失敗保留專家原級並標示 unreviewed。主統計只計 findings，包含未複核及不經裁決的 Git 熱點。rejected_findings 另存誤報，可在網頁勾選「顯示已判定誤報」查看。展開項目可比較原判與裁決理由。Markdown 也保留這些資訊。
+JSON schema_version 為 5。dispatch 記錄分派，agent_models 與 agent_stats 記錄角色模型、邏輯呼叫數、成功、失敗和候選數。裁決角色的候選數為收到的筆數。adjudication_summary 統計確認、降級、誤報和未複核。裁決失敗保留專家原級並標示 unreviewed。主統計只計 findings，包含未複核及不經裁決的 Git 熱點。rejected_findings 另存誤報，可在網頁勾選「顯示已判定誤報」查看。展開項目可比較原判與裁決理由。Markdown 也保留這些資訊。
 
 mock 每個專家在首行標示一筆模擬候選，品質項降級，分派給相依專家的檔案中資安項判為誤報，其餘確認。此模式僅示範流程。模型可能受片段中的文字影響，也可能誤判，請人工核對證據。
 
@@ -68,7 +68,29 @@ CLI 的 --scan-profile、--workers 與 --no-cache 可覆寫設定。網頁可選
 
 cache.enabled 預設 true。資料根目錄下的 cache/chunk_cache.sqlite 使用 WAL，只存成功且通過驗證的遮蔽結果。遮蔽後的整檔內容、分塊編號、角色、模型、提示或輸出格式、分塊長度或重疊設定改變會失效。裁決另比對候選內容。mock 與實際推論分開儲存。--no-cache 完全停用讀寫。停止掃描並關閉服務後可刪除資料庫清空快取。
 
-max_workers 預設 1，範圍 1 至 4。分塊可並行，但 Ollama 的 OLLAMA_NUM_PARALLEL 與可用顯示記憶體會限制效益，掃描器不調整伺服器設定。tiering.enabled 預設 false。開啟後僅 low 分塊的 quality 使用 tiering.light_model（預設 qwen2.5:3b）。llm.dynamic_num_ctx 預設 true，依提示字元數加 llm.num_predict（預設 1024）及 256 選擇 2048、4096、8192 或更高的設定上限，最多為 --num-ctx 或 llm.num_ctx。關閉時固定使用上限。截斷造成 JSON 無法解析時，移除輸出限制再試一次。
+max_workers 預設 1，範圍 1 至 4。分塊可並行，但 Ollama 的 OLLAMA_NUM_PARALLEL 與可用顯示記憶體會限制效益，掃描器不調整伺服器設定。tiering.enabled 預設 false。開啟後僅 low 分塊的 quality 使用 tiering.light_model（預設 qwen2.5:3b）。llm.dynamic_num_ctx 預設 true，依提示字元數加 llm.num_predict（預設 1024）及 256 選擇 2048、4096、8192 或更高的設定上限，最多為 --num-ctx 或 llm.num_ctx。關閉時固定使用上限。
+## v6 推論與檔案篩選
+
+每次請求都帶整數 `num_predict`。首次以設定值為基準，受重試上限和上下文比例限制。JSON 因截斷無法解析時，依 `llm.truncation_retries` 重試（預設 1，可設 0 至 2）。重試（含外層重試）的上限取以下三者的最小值，向下取整且至少為 1。
+
+- `llm.num_predict` 乘以 `llm.retry_multiplier`（預設 2）
+- `llm.max_retry_num_predict`（預設 2048）
+- 實際 `num_ctx` 乘以 `llm.retry_num_predict_ctx_ratio`（預設 0.5）
+
+每步最多送出 `(chunk_retries + 1) × (llm.truncation_retries + 1)` 次。最後仍截斷時，報告在 errors 記錄 `truncated_after_retry`，並在 inference_stats 計數，繼續其他步驟。`llm.repeat_penalty` 預設 null，設為數字時每次請求都會傳送。
+
+`specialist_workers`（`--specialist-workers`）預設 3，可設 1 至 3，設為 1 即依序審查。`max_concurrent_llm_requests`（`--max-concurrent-llm-requests`）預設 3，可設 1 至 4，同一程序內所有掃描共用在途上限，含裁決。不同模型不重疊。建議 Kendo 設定 `OLLAMA_NUM_PARALLEL=3`，掃描器不修改伺服器設定。設為 1 時請求會排隊，不會因排隊本身失敗。記憶體不足時可將請求上限降至 2。
+
+`POST /api/scans` 可指定上述兩個並行設定及 `ignore_data_logs`。`GET /api/scans/{job_id}` 的 progress 依角色順序列出 `active_agents` 與對應的 `active_files`，`current_agent` 為第一項或 null。
+
+本機與公開 GitHub 專案預設啟用 `ignore_data_logs: true`，略過 .csv、.tsv、.log、輪轉檔（如 app.log.1，保留 login.log.md 等 Markdown 文件）及 log/、logs/ 下的檔案。若資料檔也是審查依據，可設為 false 或使用 `scan --include-data-logs`。報告以 data_log 和 extra_ignore 分別計數，`file_stats.excluded_data_log_files` 為前者的數量。
+
+樣式比對不分大小寫，使用 / 分隔的相對路徑。以下設定重新納入指定 CSV，另排除 generated 下的檔案。`include_patterns` 優先於 `extra_ignore_patterns` 及預設資料排除規則，無法覆寫敏感檔黑名單或其他既有安全限制。
+
+```yaml
+include_patterns: ["data/rules.csv"]
+extra_ignore_patterns: ["generated/*"]
+```
 
 ## RQ3 對照
 

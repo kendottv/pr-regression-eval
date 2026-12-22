@@ -122,6 +122,12 @@ def metrics(c):
         acceleration=dict(
             cache_enabled=c.cache_enabled,
             max_workers=c.max_workers,
+            specialist_workers=c.specialist_workers,
+            max_concurrent_llm_requests=c.max_concurrent_llm_requests,
+            retry_multiplier=c.retry_multiplier,
+            max_retry_num_predict=c.max_retry_num_predict,
+            retry_num_predict_ctx_ratio=c.retry_num_predict_ctx_ratio,
+            truncation_retries=c.truncation_retries,
             model_tiering=dict(enabled=c.model_tiering, light_model=c.light_model),
             dynamic_num_ctx=c.dynamic_num_ctx,
             num_predict=c.num_predict,
@@ -135,7 +141,10 @@ def metrics(c):
             adjudicator_hits=0,
         ),
         inference_stats=dict(
-            num_ctx_distribution=Counter(), truncated_retries=0, models_used=Counter()
+            num_ctx_distribution=Counter(),
+            truncated_retries=0,
+            truncated_after_retry=0,
+            models_used=Counter(),
         ),
         timing=dict(llm_calls=0, llm_total_ms=0),
     )

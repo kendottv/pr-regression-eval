@@ -18,32 +18,54 @@ class ModelGate:
 
     def __init__(self):
         self.condition = threading.Condition()
-        self.active = 0
+        self.limits = []
         self.model = None
 
     @contextmanager
-    def using(self, model):
+    def using(self, model, limit):
         with self.condition:
-            self.condition.wait_for(lambda: not self.active or self.model == model)
+            # Respect the strictest limit among overlapping scans.
+            self.condition.wait_for(
+                lambda: not self.limits
+                or (self.model == model and len(self.limits) < min(limit, *self.limits))
+            )
             self.model = model
-            self.active += 1
+            self.limits.append(limit)
         try:
             yield
         finally:
             with self.condition:
-                self.active -= 1
+                self.limits.remove(limit)
                 self.condition.notify_all()
 
 
 gate = ModelGate()
 
 
-def generate(job, client, model, prompt, options):
+class TruncatedResponse(Exception):
+    """The last permitted generation still contained incomplete JSON."""
+
+
+def generate(job, client, model, prompt, options, outer_retry=False):
+    c = job.c
+    cap = max(
+        1,
+        int(
+            min(
+                c.num_predict * c.retry_multiplier,
+                c.max_retry_num_predict,
+                options["num_ctx"] * c.retry_num_predict_ctx_ratio,
+            )
+        ),
+    )
+    options = dict(options, num_predict=cap if outer_retry else min(c.num_predict, cap))
+    if c.repeat_penalty is not None:
+        options["repeat_penalty"] = c.repeat_penalty
     metrics = job.metrics
     stats = metrics["inference_stats"]
     timing = metrics["timing"]
-    with gate.using(model):
-        while True:
+    for attempt in range(c.truncation_retries + 1):
+        with gate.using(model, c.max_concurrent_llm_requests):
             with job.lock:
                 job.check()
                 timing["llm_calls"] += 1
@@ -72,7 +94,7 @@ def generate(job, client, model, prompt, options):
                 truncated = (
                     data.get("done_reason") == "length"
                     or data.get("done") is False
-                    or data.get("eval_count", 0) >= job.c.num_predict
+                    or data.get("eval_count", 0) >= options["num_predict"]
                     or (
                         len(raw.strip()) > 1
                         and (
@@ -81,8 +103,10 @@ def generate(job, client, model, prompt, options):
                         )
                     )
                 )
-                if "num_predict" not in options or not truncated:
+                if not truncated:
                     raise
-                options.pop("num_predict")
+                if attempt == c.truncation_retries:
+                    raise TruncatedResponse from error
+                options["num_predict"] = cap
                 with job.lock:
                     stats["truncated_retries"] += 1

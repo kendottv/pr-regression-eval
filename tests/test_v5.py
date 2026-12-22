@@ -123,6 +123,7 @@ def test_order(cfg, project):
 
 
 def test_profiles(cfg, project, endpoint):
+    cfg.specialist_workers = 1
     cfg.cache_enabled = False
     for name, body in (
         ("empty.py", "# hi"),
@@ -230,6 +231,7 @@ def test_cache_link(cfg, project, directory):
 
 
 def test_inference(cfg, project, endpoint, monkeypatch):
+    cfg.specialist_workers = 1
     write(project / "file.md", "a" * 1800)
     write(project / "big.py", "b" * 4000)
     cfg.scan_profile = "full"
@@ -252,7 +254,9 @@ def test_inference(cfg, project, endpoint, monkeypatch):
     assert r["inference_stats"]["truncated_retries"] == 1
     assert r["inference_stats"]["models_used"][cfg.light_model] == 1
     assert attempts[0]["prompt"] == attempts[1]["prompt"]
-    assert "num_predict" not in attempts[1]["options"]
+    assert attempts[1]["options"]["num_predict"] == min(
+        2048, attempts[1]["options"]["num_ctx"] // 2
+    )
     prefixes = set()
     for i, b in enumerate(attempts):
         assert b["format"] == "json"
@@ -289,6 +293,7 @@ def test_parallel_failure(cfg, project, endpoint):
 
 
 def test_parallel_cancel(cfg, project, endpoint, monkeypatch):
+    cfg.specialist_workers = 1
     cfg.max_workers = 2
     for i in range(4):
         write(project / f"{i}.py", str(i))
@@ -339,7 +344,7 @@ def test_rq3(cfg, tmp_path, profile):
         assert result.returncode == 0, result.stderr
         r = json.loads(read(out))
         reports.append(r)
-        assert r["scan_profile"] == profile and r["schema_version"] == 4
+        assert r["scan_profile"] == profile and r["schema_version"] == 5
         assert r["acceleration"]["max_workers"] == workers
         assert r["timing"]["llm_calls"] == 0
         assert r["finding_counts"]["findings"] == len(r["findings"])
@@ -381,6 +386,7 @@ def test_rq3(cfg, tmp_path, profile):
 
 @pytest.mark.parametrize("cancel", [False, True])
 def test_live_mock(cfg, project, monkeypatch, cancel):
+    cfg.specialist_workers = 1
     write(project / "a.py", "password=PRIVATE_MARKER")
     paused = Event()
     release = Event()
