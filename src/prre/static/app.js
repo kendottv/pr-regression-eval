@@ -1,6 +1,17 @@
 const $ = (s) => document.querySelector(s),
   root = document.documentElement;
+function updateDiff() {
+  const remote = $("#source").value !== "local";
+  $("#diff-option").hidden = $("#base-option").hidden = remote;
+  $("#diff-base").disabled = remote || !$("#diff").checked;
+}
+$("#source").addEventListener("change", updateDiff);
+$("#diff").addEventListener("change", updateDiff);
+updateDiff();
+
 const labels = {
+  noncore: "非核心檔案",
+  test_file: "測試檔案",
   adjudicator: "裁決複核",
   specialists: "專家審查",
   adjudication: "逐筆裁決",
@@ -319,6 +330,11 @@ $("form").onsubmit = async (event) => {
       cache: !$("#no-cache").checked,
       target: normalize(),
       source_type: $("#source").value,
+      scan_scope: $("#source").value === "local" && $("#diff").checked ? "diff" : "all",
+      diff_base: $("#diff-base").value,
+      exclude_noncore: $("#exclude-noncore").checked,
+      exclude_tests: $("#exclude-tests").checked,
+      static_prefilter: $("#prefilter").value === "auto" ? "auto" : $("#prefilter").value === "true",
       mode: $("#mode").value || undefined,
     };
     const job = await request("/api/scans", {
@@ -353,6 +369,8 @@ $("form").onsubmit = async (event) => {
       status.textContent = [
         labels[p.stage] !== labels[s.status] && labels[p.stage],
         [...new Set(p.active_agents ?? [p.current_agent])].map(role => labels[role]).join("、"),
+        [...new Set(p.active_files)].join("、"),
+        `在途 ${p.active_workers} / 上限 ${p.max_concurrent_llm_requests}`,
         "代理人步驟 " + p.agent_steps_done + "/" + p.agent_steps_total,
         labels[s.status],
         "檔案 " + p.files_done + "/" + p.files_total,
@@ -368,7 +386,9 @@ $("form").onsubmit = async (event) => {
       $("progress").value =
         s.status === "completed" ? 1 : p.chunks_done / (p.chunks_total || 1);
       if (s.status === "completed") {
-        render(await request(url + "/report"), url);
+        const report = await request(url + "/report");
+        render(report, url);
+        if (report.diff_files === 0) status.textContent += " / 沒有變更檔案";
         break;
       }
       if (["failed", "cancelled"].includes(s.status)) break;

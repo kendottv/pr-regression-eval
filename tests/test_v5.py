@@ -75,6 +75,8 @@ def test_full_empty_files_match_v4(cfg, project):
 
 
 def test_order(cfg, project):
+    cfg.specialist_workers = 1
+    cfg.static_prefilter = False
     def git(*args):
         subprocess.run(
             [
@@ -123,6 +125,7 @@ def test_order(cfg, project):
 
 
 def test_profiles(cfg, project, endpoint):
+    cfg.static_prefilter = False
     cfg.specialist_workers = 1
     cfg.cache_enabled = False
     for name, body in (
@@ -154,6 +157,7 @@ def test_profiles(cfg, project, endpoint):
 
 
 def test_cache(cfg, project, monkeypatch):
+    cfg.static_prefilter = False
     write(project / "other.py", "example")
     first = run(cfg, project)
     assert first["cache_stats"]["writes"] == 8
@@ -261,7 +265,7 @@ def test_inference(cfg, project, endpoint, monkeypatch):
     for i, b in enumerate(attempts):
         assert b["format"] == "json"
         if i != 1:
-            assert b["options"]["num_predict"] == 1024
+            assert b["options"]["num_predict"] == (512 if b["prompt"].startswith("role=quality") else 1024)
         prompt = b["prompt"]
         need = len(prompt) + 1280
         assert b["options"]["num_ctx"] == next(
@@ -282,6 +286,7 @@ def test_inference(cfg, project, endpoint, monkeypatch):
 
 
 def test_parallel_failure(cfg, project, endpoint):
+    cfg.static_prefilter = False
     cfg.max_workers = 2
     write(project / "fail.py", "FAIL_CASE")
     r = scan(cfg, project)
@@ -293,6 +298,7 @@ def test_parallel_failure(cfg, project, endpoint):
 
 
 def test_parallel_cancel(cfg, project, endpoint, monkeypatch):
+    cfg.static_prefilter = False
     cfg.specialist_workers = 1
     cfg.max_workers = 2
     for i in range(4):
@@ -344,7 +350,7 @@ def test_rq3(cfg, tmp_path, profile):
         assert result.returncode == 0, result.stderr
         r = json.loads(read(out))
         reports.append(r)
-        assert r["scan_profile"] == profile and r["schema_version"] == 5
+        assert r["scan_profile"] == profile and r["schema_version"] == 6
         assert r["acceleration"]["max_workers"] == workers
         assert r["timing"]["llm_calls"] == 0
         assert r["finding_counts"]["findings"] == len(r["findings"])
@@ -379,13 +385,14 @@ def test_rq3(cfg, tmp_path, profile):
         assert state["partial_findings"] == web["findings"]
         assert timed(client, url + "/export?format=json").json() == web
         assert "加速與效能統計" in timed(client, url + "/export?format=md").text
-        for key in ("started_at", "finished_at", "timing", "job_id"):
+        for key in ("started_at", "finished_at", "timing", "job_id", "concurrency_stats"):
             del r[key], web[key]
         assert r == web
 
 
 @pytest.mark.parametrize("cancel", [False, True])
 def test_live_mock(cfg, project, monkeypatch, cancel):
+    cfg.static_prefilter = False
     cfg.specialist_workers = 1
     write(project / "a.py", "password=PRIVATE_MARKER")
     paused = Event()

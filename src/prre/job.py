@@ -1,14 +1,14 @@
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from .acceleration import metrics, plan
 from .cache import database, digest
 import os, stat, sys
 import json, time, shutil, threading, uuid, subprocess
 from datetime import datetime, timezone
 from pathlib import Path
-from collections import Counter
+from collections import Counter, deque
 import httpx
 from .inference import gate
-from .source import ROLES, validate, clone, inventory, history, reason
+from .source import ROLES, changed_files, validate, clone, inventory, history, reason
 from .agents import Review
 from .report import clean, model_info, summarize, markdown, order_findings
 
@@ -53,6 +53,12 @@ class Job:
         self.partial = []
         self.kind = source_type
         self.target = validate(source_type, target, c)
+        self.base = self.changed = None
+        if c.scan_scope == "diff":
+            if source_type != "local":
+                raise ValueError("diff 僅支援本機資料夾")
+            self.base, self.changed = changed_files(self.target, c.diff_base)
+        self.inflight = 0
         self.mode = mode
         self.id = uuid.uuid4().hex
         self.folder = c.data_root / "scans" / self.id
@@ -65,6 +71,8 @@ class Job:
         self.p = dict(
             active_agents=[],
             active_files=[],
+            active_workers=0,
+            max_concurrent_llm_requests=c.max_concurrent_llm_requests,
             stage="queued",
             triage_skipped=0,
             current_agent=None,
@@ -86,10 +94,13 @@ class Job:
             self.active.values(), key=lambda pair: (ROLES.index(pair[0]), pair[1])
         )
         self.p.update(
+            active_workers=len(pairs),
             active_agents=[role for role, path in pairs],
             active_files=[path for role, path in pairs],
             current_agent=pairs[0][0] if pairs else None,
         )
+        peaks = self.metrics["concurrency_stats"]
+        peaks["peak_active_steps"] = max(peaks["peak_active_steps"], len(pairs))
         if pairs:
             self.p["stage"] = (
                 "adjudication" if pairs[0][0] == "adjudicator" else "specialists"
@@ -156,14 +167,22 @@ class Job:
         with self.lock:
             self.p["files_done"] = self.p["files_total"] - len(remaining)
 
-        def process(item):
-            priority, name, i, a, b, body, roles = item
-            with self.lock:
-                self.check()
-                self.p["current_file"] = clean(name)
-            part = Review(self, review.client, ())
-            if roles:
-                part.chunk(name, body, a, b, i, priority, roles)
+        results = [None] * len(work)
+        ready = deque()
+        pending = {}
+        planned = iter(enumerate(work))
+
+        def advance(index, part, steps, values=None):
+            try:
+                batch = steps.send(values) if steps else None
+            except StopIteration:
+                batch = None
+            if batch:
+                slots = [None] * len(batch)
+                for slot, call in reversed(list(enumerate(batch))):
+                    ready.appendleft((call, index, part, steps, slots, slot))
+                return
+            name, roles = work[index][1], work[index][-1]
             with self.lock:
                 self.check()
                 remaining[name] -= 1
@@ -174,36 +193,47 @@ class Job:
                 self.p["current_file"] = clean(name)
                 snapshot = self.p.copy()
             notify(snapshot)
-            return part
+            results[index] = part.findings, part.rejected, part.errors
+            review.failed_chunks += part.failed_chunks
+            for role, stats in part.stats.items():
+                for k, v in stats.items():
+                    review.stats[role][k] += v
+            for k, v in part.summary.items():
+                review.summary[k] += v
 
-        # A fixed number of consumers avoids queuing a future for every chunk.
-        pending = iter(enumerate(work))
-        results = [None] * len(work)
-
-        def consume():
+        # Bound submitted work so ready adjudications can run before the backlog.
+        workers = min(
+            self.c.max_workers * self.c.specialist_workers,
+            self.c.max_concurrent_llm_requests,
+        )
+        with ThreadPoolExecutor(workers) as pool:
             while True:
-                with self.lock:
+                self.check()
+                while len(pending) < workers:
                     self.check()
-                    next_item = next(pending, None)
-                if next_item is None:
-                    return
-                index, item = next_item
-                part = process(item)
-                results[index] = part.findings, part.rejected, part.errors
-                with self.lock:
-                    review.failed_chunks += part.failed_chunks
-                    for role, stats in part.stats.items():
-                        for k, v in stats.items():
-                            review.stats[role][k] += v
-                    for k, v in part.summary.items():
-                        review.summary[k] += v
-
-        with ThreadPoolExecutor(self.c.max_workers) as pool:
-            futures = [
-                pool.submit(consume) for _ in range(min(self.c.max_workers, len(work)))
-            ]
-            for future in futures:
-                future.result()
+                    if not ready:
+                        entry = next(planned, None)
+                        if entry is None:
+                            break
+                        index, (priority, name, i, a, b, body, roles) = entry
+                        part = Review(self, review.client, ())
+                        steps = (
+                            part.chunk(name, body, a, b, i, priority, roles)
+                            if roles
+                            else None
+                        )
+                        advance(index, part, steps)
+                        continue
+                    call, *state = ready.popleft()
+                    pending[pool.submit(call)] = state
+                if not pending:
+                    break
+                done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                for future in done:
+                    index, part, steps, slots, slot = pending.pop(future)
+                    slots[slot] = future.result()
+                    if None not in slots:
+                        advance(index, part, steps, slots)
         # Use planned order for stable ties, error lists and rejection IDs.
         for findings, rejected, errors in results:
             review.findings.extend(findings)
@@ -237,7 +267,7 @@ class Job:
                     else:
                         excluded[path] = "ignored_dir"
             self.check("filtering")
-            files, skipped = inventory(root, c, self.check)
+            files, skipped = inventory(root, c, self.check, self.changed)
             files = {name: clean(text) for name, text in files.items()}
             skipped.extend(dict(path=k, reason=v) for k, v in excluded.items())
             skipped.sort(key=lambda x: x["path"])
@@ -270,7 +300,9 @@ class Job:
                 ) as session,
             ):
                 client = session if self.mode == "ollama" else None
-                if client:
+                if client and self.changed == set():
+                    model = dict(name=c.model, version=None)
+                elif client:
                     with gate.using(c.model, c.max_concurrent_llm_requests):
                         self.check()
                         model = model_info(client, c)
@@ -299,7 +331,16 @@ class Job:
             total = p["chunks_total"]
             reasons = Counter(x["reason"] for x in skipped)
             report = dict(
-                schema_version=5,
+                schema_version=6,
+                scan_scope=c.scan_scope,
+                diff_base=self.base,
+                diff_files=len(self.changed) if self.changed is not None else None,
+                errors_by_role={
+                    role: Counter(
+                        e["reason"] for e in review.errors if e["agent"] == role
+                    )
+                    for role in ROLES
+                },
                 **self.metrics,
                 job_id=self.id,
                 target=target,
@@ -311,6 +352,7 @@ class Job:
                     walked=len(files) + len(skipped),
                     analyzed=len(files),
                     skipped_by_reason=reasons,
+                    excluded_by_reason=reasons.copy(),
                     excluded_data_log_files=reasons["data_log"],
                 ),
                 chunk_stats=dict(

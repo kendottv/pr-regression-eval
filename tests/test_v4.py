@@ -173,7 +173,7 @@ def test_verdicts_and_redaction(cfg, project, endpoint, caplog, capsys):
     url = submit(client, f'"{project}"', "ollama")
     state = wait(client, url)
     r = timed(client, url + "/report").json()
-    assert r["schema_version"] == 5
+    assert r["schema_version"] == 6
     assert r["adjudication_summary"] == dict(
         candidates=3, confirmed=1, downgraded=1, rejected_false_positive=1, unreviewed=0
     )
@@ -209,9 +209,9 @@ def test_isolated_failures(cfg, project, endpoint):
     assert r["chunk_stats"] == dict(total=4, succeeded=1, failed=3)
     assert {x["agent"] for x in r["errors"]} == set(ROLES)
     assert {x["reason"] for x in r["errors"]} == {
-        "逾時",
-        "HTTP 錯誤",
-        "JSON 或結構錯誤",
+        "timeout",
+        "ollama_http_error",
+        "invalid_json_after_retry",
     }
     assert r["adjudication_summary"]["unreviewed"] == 4
     assert r["adjudication_summary"]["confirmed"] > 0
@@ -224,6 +224,7 @@ def test_isolated_failures(cfg, project, endpoint):
 
 
 def test_mock_progress(cfg):
+    cfg.static_prefilter = False
     client = TestClient(create_app(cfg))
     url = submit(client, '"sample"')
     state = wait(client, url)
@@ -292,6 +293,7 @@ def test_interface():
 
 
 def test_live_progress_cancel(cfg, project, endpoint, monkeypatch):
+    cfg.static_prefilter = False
     cfg.specialist_workers = 1
     from threading import Event
 

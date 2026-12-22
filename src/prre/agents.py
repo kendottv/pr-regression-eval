@@ -1,9 +1,10 @@
 """Parallel specialist review followed by sequential adjudication."""
 
 import json
-from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+import time
 from .cache import key
-from .inference import generate, context_size, TruncatedResponse
+from .inference import generate, context_size, TruncatedResponse, RequestBudget
 from fnmatch import fnmatchcase
 from pathlib import PureWindowsPath
 
@@ -183,6 +184,11 @@ class Review:
             stats = self.stats[role]
             stats["calls"] += 1
             instructions = JUDGE if candidate else FOCUS[role] + "\n" + SPECIALIST
+            if role == "quality":
+                instructions += (
+                    f"每個分塊最多回報 {c.max_findings_per_chunk} 筆影響最大的問題，"
+                    "evidence 與 remediation 各不超過 120 字，只輸出 JSON，禁止重複或列舉無關內容。\n"
+                )
             prefix = "role=" + role + "\n" + RULES + instructions
             prompt = (
                 prefix
@@ -234,7 +240,9 @@ class Review:
                 with self.job.lock:
                     counters["misses"] += 1
             failure = None
-            for attempt in range(c.chunk_retries + 1):
+            budget = RequestBudget((c.chunk_retries + 1) * (c.truncation_retries + 1))
+            attempt = 0
+            while budget.remaining and attempt <= c.chunk_retries:
                 self.job.check()
                 try:
                     result = (
@@ -246,18 +254,40 @@ class Review:
                             model,
                             prompt,
                             options,
-                            outer_retry=attempt > 0,
+                            outer_retry=attempt > 0 or budget.http_retried,
+                            role=role,
+                            budget=budget,
                         )
                     )
                     value = parse(result, role, candidate, length)
+                    if role == "quality" and len(value) > c.max_findings_per_chunk:
+                        value.sort(
+                            key=lambda row: (
+                                LEVELS.index(row["severity"]),
+                                row["start_line"],
+                                row["title"],
+                            )
+                        )
+                        value = value[: c.max_findings_per_chunk]
                 except TruncatedResponse:
                     reason = "truncated_after_retry"
                 except httpx.TimeoutException:
-                    reason = "逾時"
+                    reason = "timeout"
+                except httpx.HTTPStatusError as exc:
+                    reason = "ollama_http_error"
+                    if (
+                        500 <= exc.response.status_code < 600
+                        and not budget.http_retried
+                        and budget.remaining
+                    ):
+                        budget.http_retried = True
+                        time.sleep(c.http_retry_backoff_seconds)
+                        continue
+                    budget.remaining = 0
                 except httpx.HTTPError:
-                    reason = "HTTP 錯誤"
+                    reason = "ollama_http_error"
                 except (TypeError, ValueError, KeyError, RecursionError):
-                    reason = "JSON 或結構錯誤"
+                    reason = "invalid_json_after_retry"
                 else:
                     if cache:
                         cache.save(
@@ -267,6 +297,7 @@ class Review:
                             counters["writes"] += 1
                     stats["succeeded"] += 1
                     break
+                attempt += 1
             else:
                 stats["failed"] += 1
                 failure = dict(
@@ -287,11 +318,8 @@ class Review:
             return value, failure
 
         candidates = []
-        if c.specialist_workers == 1 or len(roles) < 2:
-            results = list(map(call, roles))
-        else:
-            with ThreadPoolExecutor(c.specialist_workers) as pool:
-                results = list(pool.map(call, roles))
+        # Yield each ready batch. The coordinator resumes in submission order.
+        results = yield [partial(call, role) for role in roles]
         for role, (result, failure) in zip(roles, results):
             if failure:
                 self.errors.append(failure)
@@ -310,7 +338,7 @@ class Review:
         for row in candidates:
             self.summary["candidates"] += 1
             self.stats["adjudicator"]["candidates"] += 1
-            decision, failure = call("adjudicator", row)
+            [(decision, failure)] = yield [partial(call, "adjudicator", row)]
             if failure:
                 self.errors.append(failure)
             decision = decision or dict(
