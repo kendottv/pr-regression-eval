@@ -38,6 +38,11 @@ PATTERN = re.compile(
 COMMENT = re.compile(r"\s+|(?:#|//|--)[^\n]*|/\*.*?\*/|<!--.*?-->", re.S)
 
 
+def has_signal(text):
+    lower = text.lower()
+    return any(x in lower for x in SIGNALS) or PATTERN.search(lower)
+
+
 def classify(name, text, hot):
     path = Path(name.lower())
     if not text.strip():
@@ -59,8 +64,7 @@ def classify(name, text, hot):
         offset = match.end()
     if trivial or offset == len(text):
         return "skip", "trivial_init" if path.name == "__init__.py" else "comments_only"
-    lower = text.lower()
-    if any(x in lower for x in SIGNALS) or PATTERN.search(lower):
+    if has_signal(text):
         return "high", "risk_signal"
     if hot:
         return "high", "git_hotspot"
@@ -69,9 +73,36 @@ def classify(name, text, hot):
     return "normal", "default"
 
 
+def prefilter(body, minimum):
+    if re.search(
+        r"@generated|do not edit|auto-generated", "\n".join(body.splitlines()[:5]), re.I
+    ):
+        return "generated"
+    code = re.sub(r"/\*.*?\*/|<!--.*?-->", "", body, flags=re.S)
+    lines = [
+        line.strip()
+        for line in code.splitlines()
+        if line.strip() and not re.match(r"\s*(?://|--|#(?!\s*include\b))", line)
+    ]
+    if lines and all(
+        re.match(r"(?:from\s+\S+\s+import|import|#?\s*include|use)\b", line)
+        and not re.search(r";\s*(?!//|#)\w", line)
+        for line in lines
+    ):
+        return "imports_only"
+    if not lines or len(lines) < minimum:
+        return "too_few_code_lines"
+
+
 def plan(job, files, counts, hot):
     c = job.c
     work = []
+    enabled = (
+        c.scan_profile == "fast" if c.static_prefilter == "auto" else c.static_prefilter
+    )
+    filters = job.metrics["prefilter_stats"] = dict(
+        enabled=enabled, skipped_chunks=0, skip_reasons=Counter(), skipped=[]
+    )
     stats = dict(
         chunks_total=0,
         by_priority=dict.fromkeys(PRIORITIES, 0),
@@ -108,6 +139,24 @@ def plan(job, files, counts, hot):
                         if roles == ["security", "dependency_config"]
                         else ["security"]
                     )
+            if (
+                enabled
+                and priority != "high"
+                # Coarse triage classifies comments before checking risk and heat.
+                and not (priority == "skip" and (name in hot or has_signal(body)))
+                and (selected or re.search(r"(?m)^\s*#\s*include\b", body))
+                and roles != ["security", "dependency_config"]
+            ):
+                why = prefilter(body, c.prefilter_min_code_lines)
+                # Keep fast triage counts and ordering, but identify include-only
+                # headers even when coarse triage already skipped them as comments.
+                if why and (selected or why == "imports_only"):
+                    selected = []
+                    filters["skipped_chunks"] += 1
+                    filters["skip_reasons"][why] += 1
+                    filters["skipped"].append(
+                        dict(file=clean(name), chunk=i, reason=why)
+                    )
             stats["specialist_calls_saved"] += len(roles) - len(selected)
             work.append((priority, name, i, a, b, body, selected))
     stats["chunks_total"] = len(work)
@@ -119,7 +168,17 @@ def plan(job, files, counts, hot):
 def metrics(c):
     return dict(
         scan_profile=c.scan_profile,
+        concurrency_stats=dict(
+            peak_active_steps=0,
+            peak_inflight_llm_requests=0,
+            max_concurrent_llm_requests=c.max_concurrent_llm_requests,
+        ),
         acceleration=dict(
+            quality_num_predict=c.quality_num_predict,
+            max_findings_per_chunk=c.max_findings_per_chunk,
+            exclude_noncore=c.exclude_noncore,
+            exclude_tests=c.exclude_tests,
+            static_prefilter=c.static_prefilter,
             cache_enabled=c.cache_enabled,
             max_workers=c.max_workers,
             specialist_workers=c.specialist_workers,

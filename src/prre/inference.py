@@ -2,6 +2,7 @@ import json
 import time
 import threading
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 
 def context_size(c, prompt):
@@ -46,7 +47,13 @@ class TruncatedResponse(Exception):
     """The last permitted generation still contained incomplete JSON."""
 
 
-def generate(job, client, model, prompt, options, outer_retry=False):
+@dataclass
+class RequestBudget:
+    remaining: int
+    http_retried: bool = False
+
+
+def generate(job, client, model, prompt, options, outer_retry, role, budget):
     c = job.c
     cap = max(
         1,
@@ -58,16 +65,27 @@ def generate(job, client, model, prompt, options, outer_retry=False):
             )
         ),
     )
-    options = dict(options, num_predict=cap if outer_retry else min(c.num_predict, cap))
+    initial = c.num_predict
+    if role == "quality":
+        initial = c.quality_num_predict
+        cap = min(cap, max(initial, c.num_predict))
+    options = dict(options, num_predict=cap if outer_retry else min(initial, cap))
     if c.repeat_penalty is not None:
         options["repeat_penalty"] = c.repeat_penalty
     metrics = job.metrics
     stats = metrics["inference_stats"]
     timing = metrics["timing"]
-    for attempt in range(c.truncation_retries + 1):
+    attempts = min(budget.remaining, c.truncation_retries + 1)
+    for attempt in range(attempts):
         with gate.using(model, c.max_concurrent_llm_requests):
             with job.lock:
                 job.check()
+                budget.remaining -= 1
+                job.inflight += 1
+                peaks = metrics["concurrency_stats"]
+                peaks["peak_inflight_llm_requests"] = max(
+                    peaks["peak_inflight_llm_requests"], job.inflight
+                )
                 timing["llm_calls"] += 1
                 stats["num_ctx_distribution"][str(options["num_ctx"])] += 1
                 stats["models_used"][model] += 1
@@ -85,6 +103,7 @@ def generate(job, client, model, prompt, options, outer_retry=False):
                 )
             finally:
                 with job.lock:
+                    job.inflight -= 1
                     timing["llm_total_ms"] += (time.monotonic() - start) * 1000
             data = response.raise_for_status().json()
             raw = data["response"]
@@ -105,7 +124,7 @@ def generate(job, client, model, prompt, options, outer_retry=False):
                 )
                 if not truncated:
                     raise
-                if attempt == c.truncation_retries:
+                if attempt + 1 == attempts:
                     raise TruncatedResponse from error
                 options["num_predict"] = cap
                 with job.lock:

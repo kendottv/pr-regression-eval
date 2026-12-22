@@ -26,6 +26,12 @@ def main():
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
     scan.add_argument("target")
+    scan.add_argument("--diff", nargs="?", const="HEAD", metavar="REF")
+    scan.add_argument("--include-noncore", action="store_true")
+    scan.add_argument("--exclude-tests", action="store_true", default=None)
+    filters = scan.add_mutually_exclusive_group()
+    filters.add_argument("--prefilter", action="store_true", default=None)
+    filters.add_argument("--no-prefilter", dest="prefilter", action="store_false")
     scan.add_argument("--scan-profile", choices=["full", "fast"])
     scan.add_argument("--no-cache", action="store_true")
     scan.add_argument("--workers", type=int, choices=range(1, 5))
@@ -51,6 +57,11 @@ def main():
             return
         c = config(
             a.config,
+            scan_scope="diff" if a.diff is not None else "all",
+            diff_base=a.diff,
+            exclude_noncore=False if a.include_noncore else None,
+            exclude_tests=a.exclude_tests,
+            static_prefilter=a.prefilter,
             model=a.model,
             scan_profile=a.scan_profile,
             max_workers=a.workers,
@@ -94,6 +105,8 @@ def main():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes((j.folder / ("report." + ext)).read_bytes())
         r = json.loads((j.folder / "report.json").read_text(encoding="utf-8"))
+        if r["diff_files"] == 0:
+            print("沒有變更檔案")
         print(
             "完成",
             j.folder,

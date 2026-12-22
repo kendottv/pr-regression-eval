@@ -184,6 +184,9 @@ def markdown(r):
     table("錯誤清單", "檔案 起行 迄行 原因 角色", [x.values() for x in r["errors"]])
     if "acceleration" in r:
         sections = [
+            ("concurrency_stats", "並發"),
+            ("prefilter_stats", "靜態初篩"),
+            ("errors_by_role", "角色錯誤"),
             ("acceleration", "加速設定"),
             ("timing", "耗時與推論呼叫"),
             ("triage_stats", "粗篩"),
@@ -192,14 +195,36 @@ def markdown(r):
             ("finding_counts", "發現數量"),
         ]
         rows = [("掃描模式", "scan_profile", r["scan_profile"])]
+        rows.extend(
+            ("範圍", key, r[key]) for key in ("scan_scope", "diff_base", "diff_files")
+        )
+        rows.append(
+            (
+                "排除",
+                "file_stats.excluded_by_reason",
+                dict(r["file_stats"]["excluded_by_reason"]),
+            )
+        )
         for field, label in sections:
             for key, value in r[field].items():
-                if key == "skipped_chunks":
+                if (field, key) in (
+                    ("triage_stats", "skipped_chunks"),
+                    ("prefilter_stats", "skipped"),
+                ):
                     continue
                 if isinstance(value, dict):
                     value = ", ".join(f"{k}={v}" for k, v in value.items()) or "無"
                 rows.append((label, field + "." + key, value))
         table("加速與效能統計", "分類 欄位 數值", rows)
+        if r["prefilter_stats"]["skipped"]:
+            table(
+                "靜態初篩跳過明細（prefilter_stats.skipped）",
+                "檔案 分塊 理由",
+                [
+                    (x["file"], x["chunk"], x["reason"])
+                    for x in r["prefilter_stats"]["skipped"]
+                ],
+            )
         skipped = r["triage_stats"]["skipped_chunks"]
         if skipped:
             table(

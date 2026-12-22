@@ -41,3 +41,10 @@ cache:
 tiering:
   enabled: false
   light_model: qwen2.5:3b
+quality_num_predict: 512
+max_findings_per_chunk: 3
+http_retry_backoff_seconds: 1
+exclude_noncore: true
+exclude_tests: false
+static_prefilter: auto
+prefilter_min_code_lines: 3

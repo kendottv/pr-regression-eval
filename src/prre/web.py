@@ -39,6 +39,11 @@ def create_app(c, mode="ollama"):
                 "specialist_workers",
                 "max_concurrent_llm_requests",
                 "ignore_data_logs",
+                "scan_scope",
+                "diff_base",
+                "exclude_noncore",
+                "exclude_tests",
+                "static_prefilter",
             }:
                 raise ValueError("不支援的欄位")
             selected = body.get("mode", mode)
@@ -58,6 +63,11 @@ def create_app(c, mode="ollama"):
                 "specialist_workers",
                 "max_concurrent_llm_requests",
                 "ignore_data_logs",
+                "scan_scope",
+                "diff_base",
+                "exclude_noncore",
+                "exclude_tests",
+                "static_prefilter",
             ):
                 if field in body:
                     setattr(options, field, body[field])
@@ -114,6 +124,10 @@ def create_app(c, mode="ollama"):
                 current_agent=None,
                 active_agents=[],
                 active_files=[],
+                active_workers=0,
+                max_concurrent_llm_requests=r.get("acceleration", {}).get(
+                    "max_concurrent_llm_requests", c.max_concurrent_llm_requests
+                ),
                 agent_steps_total=steps,
                 agent_steps_done=steps,
                 files_total=n,

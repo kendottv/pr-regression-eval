@@ -54,6 +54,8 @@ def config(file=None, agent_models=(), **opts):
                 raise ValueError(section + " 設定無效")
             d[section].update(values)
         d.update(user)
+    d.setdefault("scan_scope", "all")
+    d.setdefault("diff_base", "HEAD")
     d.update(llm)
     d.update({k: v for k, v in opts.items() if v is not None})
     d["data_root"] = Path(os.getenv("PRRE_DATA_ROOT") or d["data_root"]).resolve()
@@ -84,6 +86,15 @@ def config(file=None, agent_models=(), **opts):
     validate_options(c)
 
     for field in (
+        "scan_scope",
+        "diff_base",
+        "static_prefilter",
+        "exclude_tests",
+        "exclude_noncore",
+        "quality_num_predict",
+        "max_findings_per_chunk",
+        "prefilter_min_code_lines",
+        "http_retry_backoff_seconds",
         "scan_profile",
         "dynamic_num_ctx",
         "retry_multiplier",
@@ -128,6 +139,25 @@ def validate_options(c):
     def number(value):
         return type(value) is int or type(value) is float and math.isfinite(value)
 
+    if c.scan_scope not in ("all", "diff") or not isinstance(c.diff_base, str):
+        raise ValueError("scan_scope 或 diff_base 無效")
+    if type(c.static_prefilter) is not bool and c.static_prefilter != "auto":
+        raise ValueError("static_prefilter 無效")
+    for field in ("exclude_noncore", "exclude_tests"):
+        if type(getattr(c, field)) is not bool:
+            raise ValueError(field + " 必須為布林值")
+    for field in (
+        "quality_num_predict",
+        "max_findings_per_chunk",
+        "prefilter_min_code_lines",
+    ):
+        value = getattr(c, field)
+        if type(value) is not int or value < (
+            0 if field == "prefilter_min_code_lines" else 1
+        ):
+            raise ValueError(field + " 無效")
+    if not number(c.http_retry_backoff_seconds) or c.http_retry_backoff_seconds < 0:
+        raise ValueError("http_retry_backoff_seconds 無效")
     for field, low, high in (
         ("specialist_workers", 1, 3),
         ("max_concurrent_llm_requests", 1, 4),
@@ -231,6 +261,20 @@ def reason(name, c, directory=False, link=False):
             or any(part in ("logs", "log") for part in parents)
         ):
             return "data_log"
+        if c.exclude_noncore and (
+            n.endswith(".svg")
+            or {"migrations", "static", "assets", "public"}.intersection(parents)
+            or "/alembic/versions/" in "/" + path
+        ):
+            return "noncore"
+        if c.exclude_tests and (
+            {"test", "tests"}.intersection(parents)
+            or any(
+                fnmatchcase(n, pat)
+                for pat in ("test_*.py", "*_test.py", "*.spec.*", "*.test.*")
+            )
+        ):
+            return "test_file"
     if link:
         return "symlink"
     if directory:
@@ -239,7 +283,50 @@ def reason(name, c, directory=False, link=False):
         return "binary"
 
 
-def inventory(root, c, check):
+def changed_files(root, ref):
+    if not ref.strip():
+        raise ValueError("Git 基準不可為空")
+    try:
+        base = git(
+            root, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"
+        ).strip()
+        records = git(
+            root,
+            "diff",
+            "--relative",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--name-status",
+            "-z",
+            "-M",
+            base,
+            "--",
+            ".",
+        )
+        paths = set(
+            git(
+                root, "ls-files", "--others", "--exclude-standard", "-z", "--", "."
+            ).split("\0")
+        )
+        paths.discard("")
+        fields = iter(records.split("\0")[:-1])
+        for status in fields:
+            path = next(fields)
+            if status.startswith(("R", "C")):
+                path = next(fields)
+            if status != "D":
+                paths.add(path)
+        return base, paths
+    except (OSError, subprocess.SubprocessError, StopIteration, ValueError) as exc:
+        raise ValueError("無法取得 Git diff，請檢查 Git、儲存庫與基準版本") from exc
+
+
+def inventory(root, c, check, changed=None):
+    if changed is not None:
+        allowed = changed | {
+            parent.as_posix() for name in changed for parent in Path(name).parents
+        }
+
     files = {}
     skips = []
 
@@ -247,6 +334,8 @@ def inventory(root, c, check):
         for p in sorted(folder.iterdir()):
             check()
             key = p.relative_to(root).as_posix()
+            if changed is not None and key not in allowed:
+                continue
             try:
                 s = p.lstat()
                 directory = stat.S_ISDIR(s.st_mode)

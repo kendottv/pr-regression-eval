@@ -272,6 +272,7 @@ def fake(cfg):
 @pytest.mark.parametrize("mode", ["mock", "ollama"])
 @pytest.mark.parametrize("deny_link", [False, True])
 def test_sensitive(cfg, project, fake, mode, caplog, capsys, monkeypatch, deny_link):
+    cfg.static_prefilter = False
     if deny_link:
 
         def denied(*args):
@@ -372,6 +373,7 @@ def test_local_only(override):
 
 
 def test_ollama_retry(cfg, project, fake):
+    cfg.static_prefilter = False
     cfg.chunk_timeout_seconds = 0.08
     for name in ["DELAY", "BADJSON"]:
         (project / name).write_text(name, encoding="utf-8")
@@ -390,6 +392,7 @@ def test_ollama_retry(cfg, project, fake):
 
 
 def test_ollama_lines(cfg, project, fake):
+    cfg.static_prefilter = False
     cfg.chunk_max_chars = 7
     (project / "main.py").write_text("INVALID\nabcdefg", encoding="utf-8")
     client = TestClient(create_app(cfg))
@@ -402,6 +405,7 @@ def test_ollama_lines(cfg, project, fake):
 
 
 def test_api_cancel(cfg, project, fake):
+    cfg.static_prefilter = False
     (project / "main.py").write_text("DELAY", encoding="utf-8")
     client = TestClient(create_app(cfg))
     first = submit(client, project, "ollama")
@@ -417,6 +421,7 @@ def test_api_cancel(cfg, project, fake):
 
 
 def test_api_cli(cfg, tmp_path):
+    cfg.static_prefilter = False
     cfg.cache_enabled = False
     client = TestClient(create_app(cfg, "mock"))
     timed(client, "/api/scans/unknown/report", 404)
@@ -437,6 +442,7 @@ def test_api_cli(cfg, tmp_path):
             "--mode",
             "mock",
             "--no-cache",
+            "--no-prefilter",
             "--export-json",
             out,
             "--export-md",
@@ -449,7 +455,7 @@ def test_api_cli(cfg, tmp_path):
         md.read_bytes()
         == (cfg.data_root / "scans" / result["job_id"] / "report.md").read_bytes()
     )
-    for k in ["started_at", "finished_at", "job_id", "timing"]:
+    for k in ["started_at", "finished_at", "job_id", "timing", "concurrency_stats"]:
         del result[k], r[k]
     assert all(
         result["category_counts"][k] > 0
@@ -535,6 +541,7 @@ def test_defensive_review(cfg, project, fake):
 
 
 def test_grounded_benign_chunk(cfg, project, fake):
+    cfg.static_prefilter = False
     (project / "main.py").write_text("print(42)\n", encoding="utf-8")
     client = TestClient(create_app(cfg))
     url = submit(client, project, "ollama")

@@ -59,6 +59,21 @@
             <option value="full">全量</option>
           </select>
         </label>
+        <label class="cache-control" id="diff-option">
+          <input type="checkbox" id="diff" />只掃變更檔案
+        </label>
+        <label id="base-option">基準<input id="diff-base" value="HEAD" disabled /></label>
+        <label class="cache-control">
+          <input type="checkbox" id="exclude-noncore" checked />排除非核心檔案
+        </label>
+        <label class="cache-control">
+          <input type="checkbox" id="exclude-tests" />排除測試檔案
+        </label>
+        <label>靜態初篩<select id="prefilter">
+          <option value="auto">自動</option>
+          <option value="true">啟用</option>
+          <option value="false">停用</option>
+        </select></label>
         <label class="cache-control">
           <input type="checkbox" id="no-cache" />
           <svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14q8 6 16 0V5M4 12q8 6 16 0"/></svg>

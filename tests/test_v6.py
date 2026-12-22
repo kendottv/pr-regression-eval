@@ -34,6 +34,7 @@ from test_v5 import read, run, write
 def test_exhaustion(
     cfg, project, endpoint, monkeypatch, ctx, base, cap, retries, penalty
 ):
+    cfg.static_prefilter = False
     (project / "main.py").rename(project / "notes.md")
     cfg.dynamic_num_ctx = False
     cfg.num_ctx = ctx
@@ -74,6 +75,7 @@ def test_exhaustion(
 
 
 def test_three_live_specialists(cfg, project, endpoint, monkeypatch):
+    cfg.static_prefilter = False
     (project / "main.py").rename(project / "setup.py")
     barrier = Barrier(4, timeout=6)
     release = Event()
@@ -196,6 +198,7 @@ def test_determinism(cfg, project, monkeypatch):
     def snapshot():
         r = run(cfg, project)
         assert r["errors"] and r["rejected_findings"] and r["findings"]
+        r["concurrency_stats"] = {}
         for field in ("job_id", "timing", "started_at", "finished_at", "acceleration"):
             r[field] = {} if field in ("timing", "acceleration") else ""
         return json.dumps(r, ensure_ascii=False).encode("utf-8"), markdown(r).encode(
@@ -358,7 +361,7 @@ def test_cli_and_defaults(cfg, project, tmp_path):
     )
     assert result.returncode == 0, result.stderr
     report = json.loads(read(path))
-    assert report["schema_version"] == 5 and "test.log" in report["dispatch"]
+    assert report["schema_version"] == 6 and "test.log" in report["dispatch"]
     assert report["acceleration"]["specialist_workers"] == 2
     assert report["acceleration"]["max_concurrent_llm_requests"] == 1
     options = tmp_path / "options.yaml"
@@ -370,6 +373,7 @@ def test_cli_and_defaults(cfg, project, tmp_path):
 
 
 def test_fractional_retry_and_recovery(cfg, project, endpoint, monkeypatch):
+    cfg.static_prefilter = False
     cfg.num_predict = 101
     cfg.retry_multiplier = 1.5
     cfg.repeat_penalty = 1.15
