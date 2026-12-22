@@ -36,6 +36,9 @@ def create_app(c, mode="ollama"):
                 "scan_profile",
                 "max_workers",
                 "workers",
+                "specialist_workers",
+                "max_concurrent_llm_requests",
+                "ignore_data_logs",
             }:
                 raise ValueError("不支援的欄位")
             selected = body.get("mode", mode)
@@ -51,6 +54,13 @@ def create_app(c, mode="ollama"):
             options.max_workers = body.get(
                 "max_workers", body.get("workers", c.max_workers)
             )
+            for field in (
+                "specialist_workers",
+                "max_concurrent_llm_requests",
+                "ignore_data_logs",
+            ):
+                if field in body:
+                    setattr(options, field, body[field])
             validate_options(options)
             j = Job(options, body.get("source_type"), body["target"], selected)
         except (OSError, RuntimeError, ValueError) as e:
@@ -102,6 +112,8 @@ def create_app(c, mode="ollama"):
             progress=dict(
                 stage="completed",
                 current_agent=None,
+                active_agents=[],
+                active_files=[],
                 agent_steps_total=steps,
                 agent_steps_done=steps,
                 files_total=n,

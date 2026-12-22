@@ -13,7 +13,10 @@ def main():
             except (ValueError, OSError, TypeError):
                 # Some embedded or captured streams cannot change encoding.
                 pass
-    parser = argparse.ArgumentParser(prog="python -m prre")
+    parser = argparse.ArgumentParser(
+        prog="python -m prre",
+        epilog="scan 選項：--include-data-logs --specialist-workers --max-concurrent-llm-requests",
+    )
     sub = parser.add_subparsers(required=True, dest="command")
     scan = sub.add_parser("scan", help="掃描專案")
     serve = sub.add_parser("serve", help="啟動網頁")
@@ -26,6 +29,9 @@ def main():
     scan.add_argument("--scan-profile", choices=["full", "fast"])
     scan.add_argument("--no-cache", action="store_true")
     scan.add_argument("--workers", type=int, choices=range(1, 5))
+    scan.add_argument("--include-data-logs", action="store_true")
+    scan.add_argument("--specialist-workers", type=int, choices=range(1, 4))
+    scan.add_argument("--max-concurrent-llm-requests", type=int, choices=range(1, 5))
     scan.add_argument("--model")
     scan.add_argument(
         "--agent-model", action="append", default=[], metavar="ROLE=MODEL"
@@ -48,6 +54,9 @@ def main():
             model=a.model,
             scan_profile=a.scan_profile,
             max_workers=a.workers,
+            specialist_workers=a.specialist_workers,
+            max_concurrent_llm_requests=a.max_concurrent_llm_requests,
+            ignore_data_logs=False if a.include_data_logs else None,
             agent_models=a.agent_model,
             endpoint=a.endpoint,
             chunk_timeout_seconds=a.chunk_timeout,

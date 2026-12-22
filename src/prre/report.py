@@ -1,6 +1,7 @@
 import re, html
 from collections import defaultdict
 import httpx
+from .source import ROLES
 
 LEVELS = "critical high medium low info".split()
 MODEL_CATEGORIES = ("security", "dependency_config", "quality")
@@ -40,6 +41,9 @@ def order_findings(rows):
             r["file"],
             r["start_line"],
             r["chunk"] or 0,
+            ROLES.index(r["specialist_agent"]) if r["specialist_agent"] else len(ROLES),
+            r["title"],
+            r["evidence"],
         )
     )
     for i, r in enumerate(rows, 1):

@@ -57,10 +57,10 @@ function add(parent, tag, text, icon = false) {
 function flow(p = {}, status) {
   for (const box of document.querySelectorAll("[data-role]")) {
     const role = box.dataset.role;
-    const state = p.failed_agents?.includes(role)
-      ? "error"
-      : role === p.current_agent
-        ? "active"
+    const state = (p.active_agents ?? [p.current_agent]).includes(role)
+      ? "active"
+      : p.failed_agents?.includes(role)
+        ? "error"
         : status === "completed" || p.stage === "summarizing"
           ? "done"
           : "waiting";
@@ -352,7 +352,7 @@ $("form").onsubmit = async (event) => {
       $("#partial").replaceChildren(list);
       status.textContent = [
         labels[p.stage] !== labels[s.status] && labels[p.stage],
-        labels[p.current_agent],
+        [...new Set(p.active_agents ?? [p.current_agent])].map(role => labels[role]).join("、"),
         "代理人步驟 " + p.agent_steps_done + "/" + p.agent_steps_total,
         labels[s.status],
         "檔案 " + p.files_done + "/" + p.files_total,

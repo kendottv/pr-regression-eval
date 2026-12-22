@@ -1,3 +1,4 @@
+import math
 import os, re, stat, subprocess, time
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -81,8 +82,20 @@ def config(file=None, agent_models=(), **opts):
     c.model_tiering = tier["enabled"]
     c.light_model = local_model(tier["light_model"])
     validate_options(c)
-    d.pop("scan_profile")
-    d.pop("dynamic_num_ctx")
+
+    for field in (
+        "scan_profile",
+        "dynamic_num_ctx",
+        "retry_multiplier",
+        "max_retry_num_predict",
+        "retry_num_predict_ctx_ratio",
+        "truncation_retries",
+        "repeat_penalty",
+        "ignore_data_logs",
+        "include_patterns",
+        "extra_ignore_patterns",
+    ):
+        d.pop(field)
     if type(c.num_predict) is not int or c.num_predict <= 0:
         raise ValueError("num_predict 必須是正整數")
     c.agent_models = models
@@ -112,6 +125,36 @@ def config(file=None, agent_models=(), **opts):
 
 
 def validate_options(c):
+    def number(value):
+        return type(value) is int or type(value) is float and math.isfinite(value)
+
+    for field, low, high in (
+        ("specialist_workers", 1, 3),
+        ("max_concurrent_llm_requests", 1, 4),
+        ("truncation_retries", 0, 2),
+    ):
+        value = getattr(c, field)
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f"{field} 必須為 {low} 到 {high} 的整數")
+    if type(c.max_retry_num_predict) is not int or c.max_retry_num_predict < 1:
+        raise ValueError("max_retry_num_predict 必須是正整數")
+    if not number(c.retry_multiplier) or c.retry_multiplier < 1:
+        raise ValueError("retry_multiplier 必須是至少 1 的數字")
+    if (
+        not number(c.retry_num_predict_ctx_ratio)
+        or not 0 < c.retry_num_predict_ctx_ratio <= 1
+    ):
+        raise ValueError("retry_num_predict_ctx_ratio 必須大於 0 且不超過 1")
+    if c.repeat_penalty is not None and not number(c.repeat_penalty):
+        raise ValueError("repeat_penalty 必須是數字或 null")
+    if type(c.ignore_data_logs) is not bool:
+        raise ValueError("ignore_data_logs 必須為布林值")
+    for field in ("include_patterns", "extra_ignore_patterns"):
+        patterns = getattr(c, field)
+        if not isinstance(patterns, list) or not all(
+            isinstance(x, str) for x in patterns
+        ):
+            raise ValueError(field + " 必須為字串清單")
     if c.scan_profile not in ("full", "fast"):
         raise ValueError("scan_profile 必須為 full 或 fast")
     if type(c.max_workers) is not int or not 1 <= c.max_workers <= 4:
@@ -172,9 +215,22 @@ def chunks(text, limit, overlap):
 
 
 def reason(name, c, directory=False, link=False):
-    n = name.lower()
-    if sensitive(n, c.sensitive_patterns):
+    path = name.casefold()
+    *parents, n = path.split("/")
+    if protected(name, c.sensitive_patterns):
         return "sensitive"
+    # Traverse log directories for per-file counts and explicit inclusions.
+    if not directory and not any(
+        fnmatchcase(path, p.casefold()) for p in c.include_patterns
+    ):
+        if any(fnmatchcase(path, p.casefold()) for p in c.extra_ignore_patterns):
+            return "extra_ignore"
+        if c.ignore_data_logs and (
+            n.endswith((".csv", ".tsv", ".log"))
+            or (".log." in n and not n.endswith(".md"))
+            or any(part in ("logs", "log") for part in parents)
+        ):
+            return "data_log"
     if link:
         return "symlink"
     if directory:
@@ -195,7 +251,7 @@ def inventory(root, c, check):
                 s = p.lstat()
                 directory = stat.S_ISDIR(s.st_mode)
                 why = reason(
-                    p.name,
+                    key,
                     c,
                     directory,
                     p.is_symlink() or getattr(p, "is_junction", lambda: False)(),
@@ -324,7 +380,7 @@ def clone(url, root, c, check):
             if reason(parent, c, True):
                 break
         else:
-            if mode.startswith("100") and not reason(p.name, c):
+            if mode.startswith("100") and not reason(name, c):
                 p.parent.mkdir(parents=True, exist_ok=True)
                 data = git(
                     root, "cat-file", "blob", oid, remote=True, timeout=remaining()

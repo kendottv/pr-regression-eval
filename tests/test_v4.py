@@ -133,6 +133,7 @@ def scan(cfg, project):
 
 
 def test_dispatch(cfg, project, endpoint):
+    cfg.specialist_workers = 1
     cfg.scan_profile = "full"
     cfg.cache_enabled = False
     code = ["security", "quality"]
@@ -172,7 +173,7 @@ def test_verdicts_and_redaction(cfg, project, endpoint, caplog, capsys):
     url = submit(client, f'"{project}"', "ollama")
     state = wait(client, url)
     r = timed(client, url + "/report").json()
-    assert r["schema_version"] == 4
+    assert r["schema_version"] == 5
     assert r["adjudication_summary"] == dict(
         candidates=3, confirmed=1, downgraded=1, rejected_false_positive=1, unreviewed=0
     )
@@ -291,6 +292,7 @@ def test_interface():
 
 
 def test_live_progress_cancel(cfg, project, endpoint, monkeypatch):
+    cfg.specialist_workers = 1
     from threading import Event
 
     arrived = [Event(), Event()]

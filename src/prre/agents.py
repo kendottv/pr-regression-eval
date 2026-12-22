@@ -1,8 +1,9 @@
-"""Sequential defensive review of a single numbered chunk at a time."""
+"""Parallel specialist review followed by sequential adjudication."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from .cache import key
-from .inference import generate, context_size
+from .inference import generate, context_size, TruncatedResponse
 from fnmatch import fnmatchcase
 from pathlib import PureWindowsPath
 
@@ -165,16 +166,22 @@ class Review:
         before = len(self.errors)
 
         def call(role, candidate=None):
-            self.job.check()
-            stats = self.stats[role]
-            stats["calls"] += 1
+            token = object()
             with self.job.lock:
                 self.job.check()
-                p.update(
-                    stage="adjudication" if candidate else "specialists",
-                    current_agent=role,
-                    current_file=path,
-                )
+                self.job.active[token] = (role, path)
+                self.job.refresh_agents()
+                p["current_file"] = path
+            try:
+                return evaluate(role, candidate)
+            finally:
+                with self.job.lock:
+                    self.job.active.pop(token, None)
+                    self.job.refresh_agents()
+
+        def evaluate(role, candidate):
+            stats = self.stats[role]
+            stats["calls"] += 1
             instructions = JUDGE if candidate else FOCUS[role] + "\n" + SPECIALIST
             prefix = "role=" + role + "\n" + RULES + instructions
             prompt = (
@@ -223,18 +230,28 @@ class Review:
                             ] += 1
                             p["agent_steps_done"] += 1
                         stats["succeeded"] += 1
-                        return value
+                        return value, None
                 with self.job.lock:
                     counters["misses"] += 1
-            for _ in range(c.chunk_retries + 1):
+            failure = None
+            for attempt in range(c.chunk_retries + 1):
                 self.job.check()
                 try:
                     result = (
                         mock(role, text, candidate)
                         if self.client is None
-                        else generate(self.job, self.client, model, prompt, options)
+                        else generate(
+                            self.job,
+                            self.client,
+                            model,
+                            prompt,
+                            options,
+                            outer_retry=attempt > 0,
+                        )
                     )
                     value = parse(result, role, candidate, length)
+                except TruncatedResponse:
+                    reason = "truncated_after_retry"
                 except httpx.TimeoutException:
                     reason = "逾時"
                 except httpx.HTTPError:
@@ -252,27 +269,33 @@ class Review:
                     break
             else:
                 stats["failed"] += 1
-                self.errors.append(
-                    dict(
-                        file=path,
-                        start_line=start,
-                        end_line=end,
-                        reason=reason,
-                        agent=role,
-                    )
+                failure = dict(
+                    file=path,
+                    start_line=start,
+                    end_line=end,
+                    reason=reason,
+                    agent=role,
                 )
                 with self.job.lock:
+                    if reason == "truncated_after_retry":
+                        self.job.metrics["inference_stats"][reason] += 1
                     p["errors"] += 1
                     p["failed_agents"] = sorted(set(p["failed_agents"]) | {role})
                 value = None
             with self.job.lock:
                 p["agent_steps_done"] += 1
-                p["current_agent"] = None
-            return value
+            return value, failure
 
         candidates = []
-        for role in roles:
-            rows = call(role) or []
+        if c.specialist_workers == 1 or len(roles) < 2:
+            results = list(map(call, roles))
+        else:
+            with ThreadPoolExecutor(c.specialist_workers) as pool:
+                results = list(pool.map(call, roles))
+        for role, (result, failure) in zip(roles, results):
+            if failure:
+                self.errors.append(failure)
+            rows = result or []
             self.stats[role]["candidates"] += len(rows)
             with self.job.lock:
                 p["agent_steps_total"] += len(rows)
@@ -287,7 +310,10 @@ class Review:
         for row in candidates:
             self.summary["candidates"] += 1
             self.stats["adjudicator"]["candidates"] += 1
-            decision = call("adjudicator", row) or dict(
+            decision, failure = call("adjudicator", row)
+            if failure:
+                self.errors.append(failure)
+            decision = decision or dict(
                 status="unreviewed",
                 verdict=None,
                 final_severity=row["severity"],

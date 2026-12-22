@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from collections import Counter
 import httpx
-from .source import validate, clone, inventory, history, reason
+from .inference import gate
+from .source import ROLES, validate, clone, inventory, history, reason
 from .agents import Review
 from .report import clean, model_info, summarize, markdown, order_findings
 
@@ -60,7 +61,10 @@ class Job:
         self.end = None
         self.status = "queued"
         self.error = self.cleanup_error = None
+        self.active = {}
         self.p = dict(
+            active_agents=[],
+            active_files=[],
             stage="queued",
             triage_skipped=0,
             current_agent=None,
@@ -74,6 +78,22 @@ class Job:
             current_file=None,
             errors=0,
         )
+
+    def refresh_agents(self):
+        # Called with the job lock held. Each call has a distinct token,
+        # including repeated roles on different chunks of the same file.
+        pairs = sorted(
+            self.active.values(), key=lambda pair: (ROLES.index(pair[0]), pair[1])
+        )
+        self.p.update(
+            active_agents=[role for role, path in pairs],
+            active_files=[path for role, path in pairs],
+            current_agent=pairs[0][0] if pairs else None,
+        )
+        if pairs:
+            self.p["stage"] = (
+                "adjudication" if pairs[0][0] == "adjudicator" else "specialists"
+            )
 
     def state(self):
         with self.lock:
@@ -116,7 +136,9 @@ class Job:
         with self.lock:
             if not self.end:
                 self.status = "cancelled"
-                self.p.update(stage="cancelled", current_agent=None)
+                self.active.clear()
+                self.refresh_agents()
+                self.p.update(stage="cancelled")
                 self.end = time.monotonic()
             return self.state()
 
@@ -202,9 +224,9 @@ class Job:
                 self.check("cloning")
                 for path, mode in clone(self.target, root, c, self.check):
                     parts = path.split("/")
-                    for i, n in enumerate(parts):
+                    for i in range(len(parts)):
                         why = reason(
-                            n,
+                            "/".join(parts[: i + 1]),
                             c,
                             i < len(parts) - 1,
                             mode == "120000" and i == len(parts) - 1,
@@ -248,14 +270,19 @@ class Job:
                 ) as session,
             ):
                 client = session if self.mode == "ollama" else None
-                model = (
-                    model_info(client, c)
-                    if client
-                    else dict(name="mock", version="mock")
-                )
+                if client:
+                    with gate.using(c.model, c.max_concurrent_llm_requests):
+                        self.check()
+                        model = model_info(client, c)
+                else:
+                    model = dict(name="mock", version="mock")
                 review = Review(self, client, files)
                 self.scan(work, review, notify)
             self.check("summarizing")
+            # Counter insertion order reflects request scheduling. Stabilize both exports.
+            inference = self.metrics["inference_stats"]
+            for key in ("models_used", "num_ctx_distribution"):
+                inference[key] = dict(sorted(inference[key].items()))
             p["current_file"] = None
             timing = self.metrics["timing"]
             timing["scan_ms"] = round((time.monotonic() - scan_start) * 1000)
@@ -270,8 +297,9 @@ class Job:
             )
             target["url" if remote else "path"] = self.target
             total = p["chunks_total"]
+            reasons = Counter(x["reason"] for x in skipped)
             report = dict(
-                schema_version=4,
+                schema_version=5,
                 **self.metrics,
                 job_id=self.id,
                 target=target,
@@ -282,7 +310,8 @@ class Job:
                 file_stats=dict(
                     walked=len(files) + len(skipped),
                     analyzed=len(files),
-                    skipped_by_reason=Counter(x["reason"] for x in skipped),
+                    skipped_by_reason=reasons,
+                    excluded_data_log_files=reasons["data_log"],
                 ),
                 chunk_stats=dict(
                     total=total,

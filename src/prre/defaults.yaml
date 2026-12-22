@@ -1,6 +1,11 @@
 data_root: 'D:\repo-risk-scanner'
 llm:
   num_predict: 1024
+  retry_multiplier: 2
+  max_retry_num_predict: 2048
+  retry_num_predict_ctx_ratio: 0.5
+  truncation_retries: 1
+  repeat_penalty: null
   dynamic_num_ctx: true
   endpoint: http://localhost:11434
   model: qwen2.5-coder:7b
@@ -26,6 +31,11 @@ agents:
   adjudicator: {}
 scan_profile: fast
 max_workers: 1
+specialist_workers: 3
+max_concurrent_llm_requests: 3
+ignore_data_logs: true
+include_patterns: []
+extra_ignore_patterns: []
 cache:
   enabled: true
 tiering:
