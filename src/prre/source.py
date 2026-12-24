@@ -42,6 +42,7 @@ def config(file=None, agent_models=(), **opts):
     d = yaml.safe_load(
         Path(__file__).with_name("defaults.yaml").read_text(encoding="utf-8")
     )
+    judge = d["agents"]["adjudicator"]["model"]
     llm = d.pop("llm")
     if file:
         if protected(file) or protected(Path(file).resolve()):
@@ -67,7 +68,8 @@ def config(file=None, agent_models=(), **opts):
         settings = agents.get(role, {})
         if not isinstance(settings, dict) or set(settings) - {"model"}:
             raise ValueError("角色模型設定錯誤")
-        default = local_model(settings.get("model", d["model"]))
+        fallback = judge if role == "adjudicator" else d["model"]
+        default = local_model(settings.get("model", fallback))
         models[role] = local_model(
             os.getenv("PRRE_AGENT_MODEL_" + role.upper(), default)
         )
@@ -83,9 +85,22 @@ def config(file=None, agent_models=(), **opts):
     c.cache_enabled = cache["enabled"]
     c.model_tiering = tier["enabled"]
     c.light_model = local_model(tier["light_model"])
+    c.agent_models = models
+    keep = os.getenv("PRRE_ADJUDICATOR_KEEP_ALIVE", "")
+    if keep.strip():
+        c.adjudicator_keep_alive = keep
     validate_options(c)
 
     for field in (
+        "adjudication_mode",
+        "adjudicator_workers",
+        "adjudicator_timeout_seconds",
+        "adjudicator_keep_alive",
+        "adjudicator_num_ctx",
+        "adjudicator_num_predict",
+        "unload_specialists_before_adjudication",
+        "dedup_enabled",
+        "dedup_line_tolerance",
         "scan_scope",
         "diff_base",
         "static_prefilter",
@@ -109,7 +124,6 @@ def config(file=None, agent_models=(), **opts):
         d.pop(field)
     if type(c.num_predict) is not int or c.num_predict <= 0:
         raise ValueError("num_predict 必須是正整數")
-    c.agent_models = models
     if not isinstance(c.sensitive_patterns, list) or not all(
         isinstance(v, str) for v in c.sensitive_patterns
     ):
@@ -139,11 +153,27 @@ def validate_options(c):
     def number(value):
         return type(value) is int or type(value) is float and math.isfinite(value)
 
+    if c.adjudication_mode not in ("auto", "interleaved", "two_phase"):
+        raise ValueError("adjudication_mode 無效")
+    if not number(c.adjudicator_timeout_seconds) or c.adjudicator_timeout_seconds <= 0:
+        raise ValueError("adjudicator_timeout_seconds 無效")
+    keep = c.adjudicator_keep_alive
+    if keep is not None and (not isinstance(keep, str) or not keep.strip()):
+        raise ValueError("adjudicator_keep_alive 無效")
+    for field in ("adjudicator_num_ctx", "adjudicator_num_predict"):
+        value = getattr(c, field)
+        if value is not None and (type(value) is not int or value <= 0):
+            raise ValueError(field + " 無效")
     if c.scan_scope not in ("all", "diff") or not isinstance(c.diff_base, str):
         raise ValueError("scan_scope 或 diff_base 無效")
     if type(c.static_prefilter) is not bool and c.static_prefilter != "auto":
         raise ValueError("static_prefilter 無效")
-    for field in ("exclude_noncore", "exclude_tests"):
+    for field in (
+        "exclude_noncore",
+        "exclude_tests",
+        "dedup_enabled",
+        "unload_specialists_before_adjudication",
+    ):
         if type(getattr(c, field)) is not bool:
             raise ValueError(field + " 必須為布林值")
     for field in (
@@ -159,6 +189,8 @@ def validate_options(c):
     if not number(c.http_retry_backoff_seconds) or c.http_retry_backoff_seconds < 0:
         raise ValueError("http_retry_backoff_seconds 無效")
     for field, low, high in (
+        ("adjudicator_workers", 1, 4),
+        ("dedup_line_tolerance", 0, 10),
         ("specialist_workers", 1, 3),
         ("max_concurrent_llm_requests", 1, 4),
         ("truncation_retries", 0, 2),
@@ -194,6 +226,17 @@ def validate_options(c):
         for v in (c.cache_enabled, c.model_tiering, c.dynamic_num_ctx)
     ):
         raise ValueError("cache、tiering 與 dynamic_num_ctx 必須為布林值")
+
+    c.adjudication_mode_effective = effective_mode(c)
+
+
+def effective_mode(c):
+    if c.adjudication_mode != "auto":
+        return c.adjudication_mode
+    models = {c.agent_models[r] for r in ROLES[:-1]}
+    if c.model_tiering:
+        models.add(c.light_model)
+    return "interleaved" if models == {c.agent_models["adjudicator"]} else "two_phase"
 
 
 def validate(kind, target, c):
@@ -268,10 +311,21 @@ def reason(name, c, directory=False, link=False):
         ):
             return "noncore"
         if c.exclude_tests and (
-            {"test", "tests"}.intersection(parents)
+            {"test", "tests", "__tests__"}.intersection(parents)
             or any(
                 fnmatchcase(n, pat)
-                for pat in ("test_*.py", "*_test.py", "*.spec.*", "*.test.*")
+                for pat in (
+                    "test_*.py",
+                    "*_test.py",
+                    "test_*.js",
+                    "*_test.js",
+                    "test_*.ts",
+                    "*_test.ts",
+                    "test_*.jsx",
+                    "test_*.tsx",
+                    "*.spec.*",
+                    "*.test.*",
+                )
             )
         ):
             return "test_file"

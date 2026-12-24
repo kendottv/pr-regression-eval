@@ -65,7 +65,8 @@ def test_full_empty_files_match_v4(cfg, project):
             ("adjudicator", 6),
         )
     }
-    assert len(report["findings"]) == 6
+    assert len(report["findings"]) == 3
+    assert all(f["merged_count"] == 2 for f in report["findings"])
     for field in ("chunk_stats", "agent_stats", "findings", "rejected_findings"):
         assert report[field] == control[field]
     progress = job.state()["progress"]
@@ -75,6 +76,7 @@ def test_full_empty_files_match_v4(cfg, project):
 
 
 def test_order(cfg, project):
+    cfg.adjudication_mode = "interleaved"
     cfg.specialist_workers = 1
     cfg.static_prefilter = False
     def git(*args):
@@ -125,6 +127,8 @@ def test_order(cfg, project):
 
 
 def test_profiles(cfg, project, endpoint):
+    cfg.agent_models["adjudicator"] = cfg.model
+    cfg.adjudication_mode = "interleaved"
     cfg.static_prefilter = False
     cfg.specialist_workers = 1
     cfg.cache_enabled = False
@@ -244,6 +248,8 @@ def test_inference(cfg, project, endpoint, monkeypatch):
     attempts = []
 
     def post(client, url, **kwargs):
+        if kwargs["json"].get("keep_alive") == 0:
+            return original(client, url, **kwargs)
         attempts.append(kwargs["json"])
         if len(attempts) == 1:
             return httpx.Response(
@@ -350,7 +356,7 @@ def test_rq3(cfg, tmp_path, profile):
         assert result.returncode == 0, result.stderr
         r = json.loads(read(out))
         reports.append(r)
-        assert r["scan_profile"] == profile and r["schema_version"] == 6
+        assert r["scan_profile"] == profile and r["schema_version"] == 7
         assert r["acceleration"]["max_workers"] == workers
         assert r["timing"]["llm_calls"] == 0
         assert r["finding_counts"]["findings"] == len(r["findings"])
@@ -392,6 +398,7 @@ def test_rq3(cfg, tmp_path, profile):
 
 @pytest.mark.parametrize("cancel", [False, True])
 def test_live_mock(cfg, project, monkeypatch, cancel):
+    cfg.adjudication_mode = "interleaved"
     cfg.static_prefilter = False
     cfg.specialist_workers = 1
     write(project / "a.py", "password=PRIVATE_MARKER")

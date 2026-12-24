@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from .acceleration import metrics, plan
 from .cache import database, digest
@@ -8,9 +9,18 @@ from pathlib import Path
 from collections import Counter, deque
 import httpx
 from .inference import gate
-from .source import ROLES, changed_files, validate, clone, inventory, history, reason
+from .source import (
+    effective_mode,
+    ROLES,
+    changed_files,
+    validate,
+    clone,
+    inventory,
+    history,
+    reason,
+)
 from .agents import Review
-from .report import clean, model_info, summarize, markdown, order_findings
+from .report import deduplicate, clean, model_info, summarize, markdown, order_findings
 
 
 def _retry_readonly(function, path, error):
@@ -49,6 +59,8 @@ class Cancelled(Exception):
 class Job:
     def __init__(self, c, source_type, target, mode):
         self.c = c
+        c.adjudication_mode_effective = effective_mode(c)
+        self.used_specialists = set()
         self.metrics = metrics(c)
         self.partial = []
         self.kind = source_type
@@ -74,6 +86,11 @@ class Job:
             active_workers=0,
             max_concurrent_llm_requests=c.max_concurrent_llm_requests,
             stage="queued",
+            adjudication_mode_effective=c.adjudication_mode_effective,
+            specialists_steps_done=0,
+            specialists_steps_total=0,
+            adjudication_steps_done=0,
+            adjudication_steps_total=0,
             triage_skipped=0,
             current_agent=None,
             agent_steps_total=0,
@@ -86,6 +103,21 @@ class Job:
             current_file=None,
             errors=0,
         )
+
+    @contextmanager
+    def activity(self, role, path):
+        token = object()
+        with self.lock:
+            self.check()
+            self.active[token] = (role, path)
+            self.refresh_agents()
+            self.p["current_file"] = path
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.active.pop(token, None)
+                self.refresh_agents()
 
     def refresh_agents(self):
         # Called with the job lock held. Each call has a distinct token,
@@ -101,7 +133,7 @@ class Job:
         )
         peaks = self.metrics["concurrency_stats"]
         peaks["peak_active_steps"] = max(peaks["peak_active_steps"], len(pairs))
-        if pairs:
+        if pairs and self.c.adjudication_mode_effective == "interleaved":
             self.p["stage"] = (
                 "adjudication" if pairs[0][0] == "adjudicator" else "specialists"
             )
@@ -168,7 +200,13 @@ class Job:
             self.p["files_done"] = self.p["files_total"] - len(remaining)
 
         results = [None] * len(work)
+        two_phase = self.c.adjudication_mode_effective == "two_phase"
+        # A resumed generator yields its candidates only after all specialists
+        # in that chunk finish. Hold these batches until the entire plan drains.
+        deferred = {}
         ready = deque()
+        with self.lock:
+            self.p["stage"] = "specialists"
         pending = {}
         planned = iter(enumerate(work))
 
@@ -179,8 +217,14 @@ class Job:
                 batch = None
             if batch:
                 slots = [None] * len(batch)
-                for slot, call in reversed(list(enumerate(batch))):
-                    ready.appendleft((call, index, part, steps, slots, slot))
+                calls = [
+                    (call, index, part, steps, slots, slot)
+                    for slot, call in enumerate(batch)
+                ]
+                if two_phase and values is not None:
+                    deferred[index] = calls
+                else:
+                    ready.extendleft(reversed(calls))
                 return
             name, roles = work[index][1], work[index][-1]
             with self.lock:
@@ -206,7 +250,10 @@ class Job:
             self.c.max_workers * self.c.specialist_workers,
             self.c.max_concurrent_llm_requests,
         )
-        with ThreadPoolExecutor(workers) as pool:
+        judge_workers = min(
+            self.c.adjudicator_workers, self.c.max_concurrent_llm_requests
+        )
+        with ThreadPoolExecutor(max(workers, judge_workers)) as pool:
             while True:
                 self.check()
                 while len(pending) < workers:
@@ -227,7 +274,17 @@ class Job:
                     call, *state = ready.popleft()
                     pending[pool.submit(call)] = state
                 if not pending:
-                    break
+                    if not two_phase or self.p["stage"] == "adjudication":
+                        break
+                    self.unload_specialists(review.client)
+                    with self.lock:
+                        self.check()
+                        self.p["stage"] = "adjudication"
+                    workers = judge_workers
+                    for index in sorted(deferred):
+                        ready.extend(deferred[index])
+                    deferred.clear()
+                    continue
                 done, _ = wait(pending, return_when=FIRST_COMPLETED)
                 for future in done:
                     index, part, steps, slots, slot = pending.pop(future)
@@ -241,6 +298,23 @@ class Job:
             review.errors.extend(errors)
         for i, row in enumerate(review.rejected, 1):
             row["id"] = f"R{i}"
+
+    def unload_specialists(self, client):
+        c = self.c
+        if client is None or not c.unload_specialists_before_adjudication:
+            return
+        for model in sorted(self.used_specialists - {c.agent_models["adjudicator"]}):
+            with gate.using(model, 1):
+                self.check()
+                try:
+                    client.post(
+                        "/api/generate",
+                        json=dict(model=model, prompt="", stream=False, keep_alive=0),
+                        timeout=5,
+                    ).raise_for_status()
+                except Exception:
+                    # Releasing VRAM is best effort.
+                    pass
 
     def run(self, notify=lambda p: None):
         c = self.c
@@ -281,10 +355,12 @@ class Job:
                 else {}
             )
             p = self.p
+            specialist_steps = sum(len(w[-1]) for w in work)
             p.update(
                 files_total=len(files),
                 chunks_total=len(work),
-                agent_steps_total=sum(len(w[-1]) for w in work),
+                specialists_steps_total=specialist_steps,
+                agent_steps_total=specialist_steps,
             )
             scan_start = time.monotonic()
             self.check("scanning")
@@ -331,7 +407,8 @@ class Job:
             total = p["chunks_total"]
             reasons = Counter(x["reason"] for x in skipped)
             report = dict(
-                schema_version=6,
+                schema_version=7,
+                dedup_stats=deduplicate(review.findings, c),
                 scan_scope=c.scan_scope,
                 diff_base=self.base,
                 diff_files=len(self.changed) if self.changed is not None else None,
