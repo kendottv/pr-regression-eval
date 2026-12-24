@@ -26,12 +26,76 @@ def clean(s):
 def model_info(client, c):
     try:
         tags = client.get("/api/tags").raise_for_status().json()["models"]
-        for tag in tags:
-            if tag["name"] in (c.model, c.model + ":latest"):
-                return dict(name=c.model, version=tag.get("digest") or tag["name"])
+        installed = {tag["name"]: tag for tag in tags}
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         raise ValueError("無法連線至本機 Ollama")
+    judge = c.agent_models["adjudicator"]
+    if judge not in installed and judge + ":latest" not in installed:
+        raise ValueError(
+            f"adjudicator 本機模型未安裝：{judge}，"
+            "請用 --agent-model adjudicator=<已安裝模型> 覆寫"
+        )
+    for name in (c.model, c.model + ":latest"):
+        if name in installed:
+            return dict(name=c.model, version=installed[name].get("digest") or name)
     raise ValueError("本機模型未安裝")
+
+
+def deduplicate(rows, c):
+    def rank(row):
+        return (
+            LEVELS.index(row["severity"]),
+            ROLES.index(row["specialist_agent"]),
+            row["start_line"],
+            row["end_line"],
+            row["title"],
+            row["evidence"],
+            row.get("chunk", 0),
+            row.get("remediation", ""),
+        )
+
+    groups = []
+    group = []
+    end = 0
+    for row in sorted(
+        rows, key=lambda r: (r["file"], r["start_line"], r["end_line"], rank(r))
+    ):
+        if (
+            not c.dedup_enabled
+            or not group
+            or row["file"] != group[0]["file"]
+            or row["start_line"] > end + c.dedup_line_tolerance
+        ):
+            group = []
+            groups.append(group)
+            end = row["end_line"]
+        group.append(row)
+        end = max(end, row["end_line"])
+
+    before = len(rows)
+    rows.clear()
+    for group in groups:
+        primary = min(group, key=rank).copy()
+        primary.update(
+            start_line=group[0]["start_line"],
+            end_line=max(r["end_line"] for r in group),
+            source_agents=sorted(
+                {r["specialist_agent"] for r in group}, key=ROLES.index
+            ),
+            merged_count=len(group),
+        )
+        if len(group) > 1:
+            primary["merged_titles"] = sorted(
+                {clean(r["title"]) for r in group} - {clean(primary["title"])}
+            )
+        rows.append(primary)
+    return dict(
+        enabled=c.dedup_enabled,
+        line_tolerance=c.dedup_line_tolerance,
+        pre_dedup_findings=before,
+        post_dedup_findings=len(rows),
+        deduplicated_count=before - len(rows),
+    )
 
 
 def order_findings(rows):
@@ -151,6 +215,8 @@ def markdown(r):
             for role, stats in r["agent_stats"].items()
         ),
     )
+    if "dedup_stats" in r:
+        table("去重統計 dedup_stats", "項目 數值", r["dedup_stats"].items())
     table("裁決摘要", "項目 數量", r["adjudication_summary"].items())
 
     def findings(title, items):
@@ -162,11 +228,12 @@ def markdown(r):
             ] + [
                 decision.get("verdict") or decision.get("status", ""),
                 decision.get("rationale", ""),
+                ", ".join(f.get("source_agents", [])),
             ]
 
         table(
             title,
-            "檔案 起行 迄行 嚴重度 類別 標題 證據 修正建議 專家 專家原嚴重度 裁決 裁決理由",
+            "檔案 起行 迄行 嚴重度 類別 標題 證據 修正建議 專家 專家原嚴重度 裁決 裁決理由 來源代理",
             map(row, items),
         )
 

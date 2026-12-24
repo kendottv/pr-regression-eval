@@ -49,7 +49,7 @@ def test_invalid_quotes(cfg, value):
 
 
 def test_models(cfg, tmp_path, monkeypatch):
-    assert set(cfg.agent_models.values()) == {"qwen2.5-coder:7b"}
+    assert set(cfg.agent_models.values()) == {"qwen2.5-coder:7b", "cascade-3:iq4_nl"}
     path = tmp_path / "config.yaml"
     path.write_text(
         "llm: {model: shared}\nagents: {security: {model: file}}\nagent_timeout_seconds: 2.5",
@@ -59,7 +59,7 @@ def test_models(cfg, tmp_path, monkeypatch):
     monkeypatch.setenv("PRRE_AGENT_MODEL_SECURITY", "env")
     assert config(path).agent_models["security"] == "env"
     c = config(path, agent_models=["security=cli", "quality=local:7b"])
-    assert list(c.agent_models.values()) == ["cli", "shared", "local:7b", "shared"]
+    assert list(c.agent_models.values()) == ["cli", "shared", "local:7b", "cascade-3:iq4_nl"]
     assert c.agent_timeout_seconds == 2.5
     for bad in ["security=cloud", "quality=REMOTE", "unknown=x", "adjudicator=a/b"]:
         assert cli("scan", "sample", "--mode", "mock", "--agent-model", bad).returncode
@@ -74,8 +74,10 @@ def endpoint(monkeypatch, cfg):
 
     def handler(request):
         if request.url.path == "/api/tags":
-            return httpx.Response(200, json={"models": [{"name": cfg.model}]})
+            return httpx.Response(200, json={"models": [{"name": cfg.model}, {"name": cfg.agent_models["adjudicator"]}]})
         body = json.loads(request.content)
+        if body.get("keep_alive") == 0:
+            return httpx.Response(200)
         prompt = body["prompt"]
         role = prompt.splitlines()[0].split("=")[1]
         requests.append((role, body))
@@ -150,6 +152,7 @@ def test_dispatch(cfg, project, endpoint):
     for name in expected:
         (project / name).write_text("example", encoding="utf-8")
     assert dispatch(r"dir\DOCKERFILE.dev") == settings
+    cfg.adjudication_mode = "interleaved"
     cfg.agent_models = dict(zip(ROLES, ["first", "second", "third", "fourth"]))
     report = scan(cfg, project)
     assert report["dispatch"] == expected
@@ -164,6 +167,7 @@ def test_dispatch(cfg, project, endpoint):
 
 
 def test_verdicts_and_redaction(cfg, project, endpoint, caplog, capsys):
+    cfg.dedup_enabled = False
     cfg.scan_profile = "full"
     cfg.cache_enabled = False
     (project / "main.py").rename(project / "note.md")
@@ -173,7 +177,7 @@ def test_verdicts_and_redaction(cfg, project, endpoint, caplog, capsys):
     url = submit(client, f'"{project}"', "ollama")
     state = wait(client, url)
     r = timed(client, url + "/report").json()
-    assert r["schema_version"] == 6
+    assert r["schema_version"] == 7
     assert r["adjudication_summary"] == dict(
         candidates=3, confirmed=1, downgraded=1, rejected_false_positive=1, unreviewed=0
     )
@@ -205,15 +209,17 @@ def test_isolated_failures(cfg, project, endpoint):
     for case in ["FAIL_CASE", "HTTP_CASE", "BAD_LEVEL"]:
         (project / (case + ".md")).write_text(case, encoding="utf-8")
     r = scan(cfg, project)
-    assert len(r["errors"]) == 7
-    assert r["chunk_stats"] == dict(total=4, succeeded=1, failed=3)
+    assert len(r["errors"]) == 4
+    assert r["chunk_stats"] == dict(total=4, succeeded=2, failed=2)
     assert {x["agent"] for x in r["errors"]} == set(ROLES)
     assert {x["reason"] for x in r["errors"]} == {
         "timeout",
         "ollama_http_error",
         "invalid_json_after_retry",
     }
-    assert r["adjudication_summary"]["unreviewed"] == 4
+    assert r["adjudication_summary"]["unreviewed"] == 1
+    bad = next(f for f in r["findings"] if f["file"] == "BAD_LEVEL.md")
+    assert bad["severity"] == "medium" and bad["merged_count"] == 3
     assert r["adjudication_summary"]["confirmed"] > 0
     for row in r["findings"]:
         if row["adjudication"]["status"] == "unreviewed":
@@ -302,7 +308,7 @@ def test_live_progress_cancel(cfg, project, endpoint, monkeypatch):
     original = httpx.Client.post
 
     def pause(client, url, **kwargs):
-        if url == "/api/generate":
+        if url == "/api/generate" and kwargs["json"]["prompt"]:
             role = kwargs["json"]["prompt"].splitlines()[0]
             if role in ("role=security", "role=adjudicator"):
                 index = int(role == "role=adjudicator")

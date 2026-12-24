@@ -53,19 +53,30 @@ class RequestBudget:
     http_retried: bool = False
 
 
-def generate(job, client, model, prompt, options, outer_retry, role, budget):
+def generate(job, client, model, prompt, options, outer_retry, role, budget, path):
     c = job.c
+    limit = c.max_concurrent_llm_requests
+    request = {}
+    payload = {}
+    initial = c.num_predict
+    if role == "adjudicator":
+        limit = min(limit, c.adjudicator_workers)
+        request["timeout"] = c.adjudicator_timeout_seconds
+        if c.adjudicator_keep_alive is not None:
+            payload["keep_alive"] = c.adjudicator_keep_alive
+        if c.adjudicator_num_ctx is not None:
+            options = dict(options, num_ctx=c.adjudicator_num_ctx)
+        initial = c.adjudicator_num_predict or initial
     cap = max(
         1,
         int(
             min(
-                c.num_predict * c.retry_multiplier,
+                initial * c.retry_multiplier,
                 c.max_retry_num_predict,
                 options["num_ctx"] * c.retry_num_predict_ctx_ratio,
             )
         ),
     )
-    initial = c.num_predict
     if role == "quality":
         initial = c.quality_num_predict
         cap = min(cap, max(initial, c.num_predict))
@@ -77,9 +88,11 @@ def generate(job, client, model, prompt, options, outer_retry, role, budget):
     timing = metrics["timing"]
     attempts = min(budget.remaining, c.truncation_retries + 1)
     for attempt in range(attempts):
-        with gate.using(model, c.max_concurrent_llm_requests):
+        with gate.using(model, limit), job.activity(role, path):
             with job.lock:
                 job.check()
+                if role != "adjudicator":
+                    job.used_specialists.add(model)
                 budget.remaining -= 1
                 job.inflight += 1
                 peaks = metrics["concurrency_stats"]
@@ -99,7 +112,9 @@ def generate(job, client, model, prompt, options, outer_retry, role, budget):
                         format="json",
                         options=options.copy(),
                         prompt=prompt,
+                        **payload,
                     ),
+                    **request,
                 )
             finally:
                 with job.lock:

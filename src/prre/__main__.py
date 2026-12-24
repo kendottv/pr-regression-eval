@@ -28,7 +28,13 @@ def main():
     scan.add_argument("target")
     scan.add_argument("--diff", nargs="?", const="HEAD", metavar="REF")
     scan.add_argument("--include-noncore", action="store_true")
-    scan.add_argument("--exclude-tests", action="store_true", default=None)
+    tests = scan.add_mutually_exclusive_group()
+    tests.add_argument("--exclude-tests", action="store_true", default=None)
+    tests.add_argument("--include-tests", dest="exclude_tests", action="store_false")
+    scan.add_argument("--adjudication-mode", choices=["auto", "interleaved", "two_phase"])
+    scan.add_argument("--adjudicator-workers", type=int, choices=range(1, 5))
+    scan.add_argument("--adjudicator-timeout", type=float)
+    scan.add_argument("--no-dedup", action="store_true")
     filters = scan.add_mutually_exclusive_group()
     filters.add_argument("--prefilter", action="store_true", default=None)
     filters.add_argument("--no-prefilter", dest="prefilter", action="store_false")
@@ -61,6 +67,10 @@ def main():
             diff_base=a.diff,
             exclude_noncore=False if a.include_noncore else None,
             exclude_tests=a.exclude_tests,
+            adjudication_mode=a.adjudication_mode,
+            adjudicator_workers=a.adjudicator_workers,
+            adjudicator_timeout_seconds=a.adjudicator_timeout,
+            dedup_enabled=False if a.no_dedup else None,
             static_prefilter=a.prefilter,
             model=a.model,
             scan_profile=a.scan_profile,

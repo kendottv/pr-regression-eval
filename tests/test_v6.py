@@ -83,7 +83,7 @@ def test_three_live_specialists(cfg, project, endpoint, monkeypatch):
     original = httpx.Client.post
 
     def post(client, url, **kwargs):
-        if url != "/api/generate":
+        if url != "/api/generate" or not kwargs["json"]["prompt"]:
             return original(client, url, **kwargs)
         role = kwargs["json"]["prompt"].splitlines()[0].split("=")[1]
         if role == "adjudicator":
@@ -361,7 +361,7 @@ def test_cli_and_defaults(cfg, project, tmp_path):
     )
     assert result.returncode == 0, result.stderr
     report = json.loads(read(path))
-    assert report["schema_version"] == 6 and "test.log" in report["dispatch"]
+    assert report["schema_version"] == 7 and "test.log" in report["dispatch"]
     assert report["acceleration"]["specialist_workers"] == 2
     assert report["acceleration"]["max_concurrent_llm_requests"] == 1
     options = tmp_path / "options.yaml"

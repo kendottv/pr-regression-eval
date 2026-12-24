@@ -26,6 +26,8 @@ from test_v5 import read, run, write
 def test_pipeline(cfg, project, endpoint, monkeypatch, limit):
     cfg.scan_profile = "full"
     cfg.max_concurrent_llm_requests = limit
+    cfg.agent_models["adjudicator"] = cfg.model
+    cfg.adjudicator_workers = limit
     for i in range(4):
         write(project / f"{i}.py", str(i))
     events = []
@@ -200,6 +202,7 @@ def test_errors(cfg, project, endpoint, monkeypatch, case, expected, count):
 
 
 def test_quality_cache(cfg, project, monkeypatch):
+    cfg.dedup_enabled = False
     cfg.scan_profile = "full"
     write(project / "main.py", "a\nb\nc")
     original = agents.mock
@@ -410,6 +413,8 @@ def test_exclusions_and_overrides(cfg, project, tmp_path, monkeypatch):
         path = project / name
         path.parent.mkdir(parents=True, exist_ok=True)
         write(path, "sample")
+    assert cfg.exclude_tests
+    cfg.exclude_tests = False
     assert tests <= run(cfg, project)["dispatch"].keys()
     cfg.exclude_tests = True
     original = Path.read_bytes
@@ -428,7 +433,7 @@ def test_exclusions_and_overrides(cfg, project, tmp_path, monkeypatch):
         == r["file_stats"]["skipped_by_reason"]
         == dict(sensitive=1, noncore=6, test_file=6)
     )
-    assert r["schema_version"] == 6 and r["diff_base"] is r["diff_files"] is None
+    assert r["schema_version"] == 7 and r["diff_base"] is r["diff_files"] is None
     assert set(r["dispatch"]) == {"main.py", "a.min.js", "b.min.css", "a.map", "a.lock"}
     for field in (
         "excluded_by_reason",
@@ -518,6 +523,7 @@ def test_mixed_retry_budget(cfg, project, endpoint, monkeypatch, statuses):
 
 
 def test_failed_specialist_precedes_judgment(cfg, project, monkeypatch):
+    cfg.adjudication_mode = "interleaved"
     cfg.scan_profile = "full"
     cfg.chunk_retries = 0
     original = agents.mock

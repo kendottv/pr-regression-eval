@@ -33,8 +33,11 @@ findings 每筆必填 category（本角色）、severity、title、start_line、
 evidence（簡短依據）、remediation（僅防禦性修補建議）。
 """
 JUDGE = """逐行核對以下單一候選。回傳 {"verdict":"...","final_severity":"...","rationale":"具體理由"}。
-證據不足用 rejected_false_positive，成立用 confirmed（即使應提高也維持原級），
-較輕用 downgraded（必須降低）。每種結論均須填入五級之一。
+confirmed：片段有直接證據，原級符合實際執行期影響。critical／high 須有明確可利用風險或重大執行期影響，不得升級。
+downgraded：問題存在但原級高估，例如影響受限、非正式執行腳本、防禦性邊界或輕微維護問題。final_severity 必須嚴格較低，例如 high 降為 medium。
+rejected_false_positive：缺乏直接證據、僅為測試範例或文件字面，或明顯誤判。
+測試範例字串（如 XSS 測試載荷）、刻意觸發例外的測試案例、純離線文件／企劃書產生腳本的靜態文字常數，
+若正式執行期無可利用風險，應 rejected_false_positive 或 downgraded。每種結論均須填入五級之一。
 候選（行號相對於片段）：
 """
 
@@ -98,14 +101,19 @@ def parse(result, role, candidate, length):
         if verdict not in VERDICTS or level not in LEVELS:
             raise ValueError()
         if verdict == "downgraded" and LEVELS.index(level) <= LEVELS.index(original):
-            raise ValueError()
+            if original == "info":
+                verdict = "confirmed"
+            else:
+                level = LEVELS[LEVELS.index(original) + 1]
         if verdict == "confirmed":
             if LEVELS.index(level) > LEVELS.index(original):
-                raise ValueError()
-            level = original
+                verdict = "downgraded"
+            else:
+                level = original
         return dict(
             status="reviewed",
             verdict=verdict,
+            original_severity=original,
             final_severity=level,
             rationale=field(result, "rationale"),
         )
@@ -167,22 +175,22 @@ class Review:
         before = len(self.errors)
 
         def call(role, candidate=None):
-            token = object()
+            self.job.check()
+            value, failure = evaluate(role, candidate)
+            phase = "adjudication" if candidate else "specialists"
             with self.job.lock:
-                self.job.check()
-                self.job.active[token] = (role, path)
-                self.job.refresh_agents()
-                p["current_file"] = path
-            try:
-                return evaluate(role, candidate)
-            finally:
-                with self.job.lock:
-                    self.job.active.pop(token, None)
-                    self.job.refresh_agents()
+                stats = self.stats[role]
+                stats["calls"] += 1
+                stats["failed" if failure else "succeeded"] += 1
+                p["agent_steps_done"] += 1
+                p[phase + "_steps_done"] += 1
+            return value, failure
+
+        def offline(role, candidate):
+            with self.job.activity(role, path):
+                return mock(role, text, candidate)
 
         def evaluate(role, candidate):
-            stats = self.stats[role]
-            stats["calls"] += 1
             instructions = JUDGE if candidate else FOCUS[role] + "\n" + SPECIALIST
             if role == "quality":
                 instructions += (
@@ -234,8 +242,6 @@ class Review:
                             counters[
                                 "adjudicator_hits" if candidate else "specialist_hits"
                             ] += 1
-                            p["agent_steps_done"] += 1
-                        stats["succeeded"] += 1
                         return value, None
                 with self.job.lock:
                     counters["misses"] += 1
@@ -246,7 +252,7 @@ class Review:
                 self.job.check()
                 try:
                     result = (
-                        mock(role, text, candidate)
+                        offline(role, candidate)
                         if self.client is None
                         else generate(
                             self.job,
@@ -257,6 +263,7 @@ class Review:
                             outer_retry=attempt > 0 or budget.http_retried,
                             role=role,
                             budget=budget,
+                            path=path,
                         )
                     )
                     value = parse(result, role, candidate, length)
@@ -295,11 +302,9 @@ class Review:
                         )
                         with self.job.lock:
                             counters["writes"] += 1
-                    stats["succeeded"] += 1
                     break
                 attempt += 1
             else:
-                stats["failed"] += 1
                 failure = dict(
                     file=path,
                     start_line=start,
@@ -313,8 +318,6 @@ class Review:
                     p["errors"] += 1
                     p["failed_agents"] = sorted(set(p["failed_agents"]) | {role})
                 value = None
-            with self.job.lock:
-                p["agent_steps_done"] += 1
             return value, failure
 
         candidates = []
@@ -327,6 +330,7 @@ class Review:
             self.stats[role]["candidates"] += len(rows)
             with self.job.lock:
                 p["agent_steps_total"] += len(rows)
+                p["adjudication_steps_total"] += len(rows)
             for row in rows:
                 # Derive mock evidence from the masked input after cache retrieval.
                 if self.client is None:
@@ -335,15 +339,22 @@ class Review:
                     ]
                 row.update(file=path, chunk=index)
                 candidates.append(row)
-        for row in candidates:
+        batched = c.adjudication_mode_effective == "two_phase"
+        if batched and candidates:
+            decisions = yield [partial(call, "adjudicator", row) for row in candidates]
+        for position, row in enumerate(candidates):
             self.summary["candidates"] += 1
             self.stats["adjudicator"]["candidates"] += 1
-            [(decision, failure)] = yield [partial(call, "adjudicator", row)]
+            if batched:
+                decision, failure = decisions[position]
+            else:
+                [(decision, failure)] = yield [partial(call, "adjudicator", row)]
             if failure:
                 self.errors.append(failure)
             decision = decision or dict(
                 status="unreviewed",
                 verdict=None,
+                original_severity=row["severity"],
                 final_severity=row["severity"],
                 rationale="裁決失敗，保留專家原判。",
             )

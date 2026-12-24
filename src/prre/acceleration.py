@@ -187,6 +187,18 @@ def metrics(c):
             max_retry_num_predict=c.max_retry_num_predict,
             retry_num_predict_ctx_ratio=c.retry_num_predict_ctx_ratio,
             truncation_retries=c.truncation_retries,
+            adjudication_mode=c.adjudication_mode,
+            adjudicator_workers=c.adjudicator_workers,
+            adjudicator_timeout_seconds=c.adjudicator_timeout_seconds,
+            adjudicator_keep_alive=(
+                clean(c.adjudicator_keep_alive) if c.adjudicator_keep_alive else None
+            ),
+            adjudicator_num_ctx=c.adjudicator_num_ctx,
+            adjudicator_num_predict=c.adjudicator_num_predict,
+            unload_specialists_before_adjudication=c.unload_specialists_before_adjudication,
+            dedup_enabled=c.dedup_enabled,
+            dedup_line_tolerance=c.dedup_line_tolerance,
+            adjudication_mode_effective=c.adjudication_mode_effective,
             model_tiering=dict(enabled=c.model_tiering, light_model=c.light_model),
             dynamic_num_ctx=c.dynamic_num_ctx,
             num_predict=c.num_predict,

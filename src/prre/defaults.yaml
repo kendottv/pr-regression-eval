@@ -28,7 +28,8 @@ agents:
   security: {}
   dependency_config: {}
   quality: {}
-  adjudicator: {}
+  adjudicator:
+    model: cascade-3:iq4_nl
 scan_profile: fast
 max_workers: 1
 specialist_workers: 3
@@ -45,6 +46,15 @@ quality_num_predict: 512
 max_findings_per_chunk: 3
 http_retry_backoff_seconds: 1
 exclude_noncore: true
-exclude_tests: false
+exclude_tests: true
+adjudication_mode: auto
+adjudicator_workers: 1
+adjudicator_timeout_seconds: 300
+adjudicator_keep_alive: null
+adjudicator_num_ctx: null
+adjudicator_num_predict: null
+unload_specialists_before_adjudication: true
+dedup_enabled: true
+dedup_line_tolerance: 2
 static_prefilter: auto
 prefilter_min_code_lines: 3

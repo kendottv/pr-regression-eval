@@ -220,10 +220,12 @@ def fake(cfg):
                 pass
 
         def do_GET(self):
-            self.send(dict(models=[dict(name="qwen2.5-coder:7b", digest="v1")]))
+            self.send(dict(models=[dict(name="qwen2.5-coder:7b", digest="v1"), dict(name="cascade-3:iq4_nl")]))
 
         def do_POST(self):
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if data.get("keep_alive") == 0:
+                return self.send({})
             requests.append(data)
             prompt = data["prompt"]
             role = prompt.splitlines()[0].removeprefix("role=")
@@ -421,6 +423,7 @@ def test_api_cancel(cfg, project, fake):
 
 
 def test_api_cli(cfg, tmp_path):
+    cfg.dedup_enabled = False
     cfg.static_prefilter = False
     cfg.cache_enabled = False
     client = TestClient(create_app(cfg, "mock"))
@@ -442,6 +445,7 @@ def test_api_cli(cfg, tmp_path):
             "--mode",
             "mock",
             "--no-cache",
+            "--no-dedup",
             "--no-prefilter",
             "--export-json",
             out,

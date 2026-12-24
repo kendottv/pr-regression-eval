@@ -42,6 +42,12 @@ def create_app(c, mode="ollama"):
                 "scan_scope",
                 "diff_base",
                 "exclude_noncore",
+                "adjudication_mode",
+                "adjudicator_workers",
+                "adjudicator_timeout_seconds",
+                "adjudicator_keep_alive",
+                "dedup_enabled",
+                "dedup_line_tolerance",
                 "exclude_tests",
                 "static_prefilter",
             }:
@@ -66,6 +72,12 @@ def create_app(c, mode="ollama"):
                 "scan_scope",
                 "diff_base",
                 "exclude_noncore",
+                "adjudication_mode",
+                "adjudicator_workers",
+                "adjudicator_timeout_seconds",
+                "adjudicator_keep_alive",
+                "dedup_enabled",
+                "dedup_line_tolerance",
                 "exclude_tests",
                 "static_prefilter",
             ):
@@ -105,6 +117,7 @@ def create_app(c, mode="ollama"):
         from datetime import datetime
 
         steps = sum(x["calls"] for x in r.get("agent_stats", {}).values())
+        judges = r.get("agent_stats", {}).get("adjudicator", {}).get("calls", 0)
         elapsed = (
             datetime.fromisoformat(r["finished_at"])
             - datetime.fromisoformat(r["started_at"])
@@ -121,6 +134,13 @@ def create_app(c, mode="ollama"):
             cleanup_error=None,
             progress=dict(
                 stage="completed",
+                adjudication_mode_effective=r.get("acceleration", {}).get(
+                    "adjudication_mode_effective", "interleaved"
+                ),
+                specialists_steps_total=steps - judges,
+                specialists_steps_done=steps - judges,
+                adjudication_steps_total=judges,
+                adjudication_steps_done=judges,
                 current_agent=None,
                 active_agents=[],
                 active_files=[],
